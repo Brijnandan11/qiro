@@ -67,9 +67,10 @@ qiro status        # recording | idle
 For the fastest same-language dictation, use `MODE="transcribe"` with
 `STT_MODEL="whisper-large-v3-turbo"`. Translation mode uses `whisper-large-v3`;
 the turbo model does not support translation. Ordinary speech skips the cleanup
-request; detected fillers and spoken corrections use a second pass. Request time
-still depends on recording length and network latency, so a one-second result
-cannot be guaranteed.
+request; detected fillers, repeated phrases, and corrections use a second pass
+that also fixes grammar and punctuation while preserving unique details. Request
+time still depends on recording length and network latency, so a one-second
+result cannot be guaranteed.
 
 ## Requirements
 
