@@ -140,6 +140,7 @@ class QiroIcon(Gtk.ApplicationWindow):
             pass
 
         primary = Gtk.GestureClick(button=1)
+        primary.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         primary.connect("pressed", self._on_primary_pressed)
         primary.connect("released", self._on_primary_released)
         self.button.add_controller(primary)
@@ -172,6 +173,7 @@ class QiroIcon(Gtk.ApplicationWindow):
             art = Gtk.Picture.new_for_filename(str(ASSETS / image_name))
             art.set_content_fit(Gtk.ContentFit.CONTAIN)
             art.set_size_request(100, 100)
+            art.set_can_target(False)
             art.add_css_class("wf-art")
             self.button.append(art)
             self.button.add_css_class("wf-expanded")
@@ -179,6 +181,7 @@ class QiroIcon(Gtk.ApplicationWindow):
             self._icon = art
 
             label = Gtk.Label(label="Listening" if state == "recording" else "Wait")
+            label.set_can_target(False)
             label.add_css_class("wf-caption")
             self.button.append(label)
             self._spinner = None
@@ -188,6 +191,7 @@ class QiroIcon(Gtk.ApplicationWindow):
                 icon = Gtk.Picture.new_for_filename(str(ASSETS / "idle.svg"))
                 icon.set_content_fit(Gtk.ContentFit.CONTAIN)
                 icon.set_size_request(100, 100)
+                icon.set_can_target(False)
                 icon.add_css_class("wf-art")
                 self.button.append(icon)
                 self._icon = icon
@@ -207,6 +211,7 @@ class QiroIcon(Gtk.ApplicationWindow):
                 }.get(state, "audio-input-microphone-symbolic")
             )
             icon.set_pixel_size(28)
+            icon.set_can_target(False)
             icon.add_css_class(f"wf-{state}")
             icon.set_halign(Gtk.Align.CENTER)
             icon.set_valign(Gtk.Align.CENTER)
