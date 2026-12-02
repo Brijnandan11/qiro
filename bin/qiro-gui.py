@@ -187,8 +187,9 @@ class QiroIcon(Gtk.ApplicationWindow):
             self._spinner = None
         else:
             self.button.set_size_request(SIZE, SIZE)
-            if state == "idle":
-                icon = Gtk.Picture.new_for_filename(str(ASSETS / "idle.svg"))
+            if state in ("idle", "done"):
+                image_name = "idle.svg" if state == "idle" else "done.svg"
+                icon = Gtk.Picture.new_for_filename(str(ASSETS / image_name))
                 icon.set_content_fit(Gtk.ContentFit.CONTAIN)
                 icon.set_size_request(100, 100)
                 icon.set_can_target(False)
@@ -196,28 +197,24 @@ class QiroIcon(Gtk.ApplicationWindow):
                 self.button.append(icon)
                 self._icon = icon
                 self._spinner = None
-                self.state = state
-                try:
-                    STATE_FILE.write_text(state)
-                except OSError:
-                    logging.debug("could not write widget state", exc_info=True)
-                self.button.set_sensitive(True)
-                return
-            icon = Gtk.Image.new_from_icon_name(
-                {
-                    "idle": "audio-input-microphone-symbolic",
-                    "done": "emblem-ok-symbolic",
-                    "error": "dialog-warning-symbolic",
-                }.get(state, "audio-input-microphone-symbolic")
-            )
-            icon.set_pixel_size(28)
-            icon.set_can_target(False)
-            icon.add_css_class(f"wf-{state}")
-            icon.set_halign(Gtk.Align.CENTER)
-            icon.set_valign(Gtk.Align.CENTER)
-            self.button.append(icon)
-            self._icon = icon
-            self._spinner = None
+                if state == "idle":
+                    self.state = state
+                    try:
+                        STATE_FILE.write_text(state)
+                    except OSError:
+                        logging.debug("could not write widget state", exc_info=True)
+                    self.button.set_sensitive(True)
+                    return
+            else:
+                icon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic")
+                icon.set_pixel_size(28)
+                icon.set_can_target(False)
+                icon.add_css_class(f"wf-{state}")
+                icon.set_halign(Gtk.Align.CENTER)
+                icon.set_valign(Gtk.Align.CENTER)
+                self.button.append(icon)
+                self._icon = icon
+                self._spinner = None
 
         self.state = state
         try:
