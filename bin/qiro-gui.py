@@ -19,8 +19,10 @@ gi.require_version("Gtk4LayerShell", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
 
-SIZE = 52
+SIZE = 76
+EXPANDED_WIDTH = 176
 DRAG_THRESHOLD = 4
+ASSETS = Path(__file__).resolve().parent.parent / "assets" / "widget"
 
 
 def runtime_dir() -> Path:
@@ -96,22 +98,27 @@ class QiroIcon(Gtk.ApplicationWindow):
         css = Gtk.CssProvider()
         css.load_from_string("""
         .wf-button {
-            min-width: 52px;
-            min-height: 52px;
-            width: 52px;
-            height: 52px;
-            border-radius: 26px;
-            background: rgba(20, 22, 28, 0.92);
-            border: 1px solid rgba(255,255,255,0.12);
-            box-shadow: 0 4px 16px rgba(0,0,0,0.45);
-            padding: 0;
+            min-width: 76px;
+            min-height: 76px;
+            border-radius: 25px;
+            background: linear-gradient(145deg, rgba(28,30,38,0.97), rgba(10,11,15,0.98));
+            border: 1px solid rgba(255,255,255,0.16);
+            box-shadow: 0 10px 30px rgba(0,0,0,0.52), inset 0 1px rgba(255,255,255,0.09);
+            padding: 5px;
             margin: 0;
         }
-        .wf-button:hover { background: rgba(30,33,42,0.96); }
-        .wf-button:active { background: rgba(40,44,56,0.98); }
+        .wf-button:hover { background: linear-gradient(145deg, rgba(40,42,52,0.99), rgba(15,16,21,0.99)); }
+        .wf-button:active { background: rgba(20,22,28,0.99); }
+        .wf-button.wf-recording { border-color: rgba(255,70,70,0.85); box-shadow: 0 0 0 3px rgba(240,40,46,0.2), 0 10px 30px rgba(0,0,0,0.5); }
+        .wf-button.wf-working { border-color: rgba(245,166,35,0.62); }
+        .wf-button.wf-expanded { min-width: 176px; min-height: 76px; padding: 5px 10px 5px 5px; }
+        .wf-art { min-width: 64px; min-height: 64px; }
+        .wf-caption { color: #f8f8fa; font: 600 12px sans-serif; letter-spacing: 0.2px; }
+        .wf-pill { background: rgba(12,13,17,0.96); border: 1px solid rgba(255,255,255,0.16); border-radius: 13px; padding: 5px 9px; box-shadow: 0 5px 16px rgba(0,0,0,0.38); }
+        .wf-pill-recording { border-color: rgba(255,85,85,0.45); }
+        .wf-pill-working { border-color: rgba(245,166,35,0.45); }
+        .wf-pulse { color: #ff5555; }
         .wf-idle { color: #e6e6e6; }
-        .wf-recording { color: #ff3b30; }
-        .wf-working { color: #f5a623; }
         .wf-done { color: #34c759; }
         .wf-error { color: #ff9500; }
         """)
@@ -119,12 +126,12 @@ class QiroIcon(Gtk.ApplicationWindow):
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
-        self.button = Gtk.Box()
+        self.button = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.button.add_css_class("wf-button")
         self.button.set_size_request(SIZE, SIZE)
         self.button.set_halign(Gtk.Align.CENTER)
         self.button.set_valign(Gtk.Align.CENTER)
-        self.button.set_overflow(Gtk.Overflow.HIDDEN)
+        self.button.set_overflow(Gtk.Overflow.VISIBLE)
         try:
             self.button.set_cursor(Gdk.Cursor.new_from_name("pointer"))
         except Exception:
@@ -153,30 +160,71 @@ class QiroIcon(Gtk.ApplicationWindow):
     def _set_icon(self, state: str) -> None:
         for child in list(self.button):
             self.button.remove(child)
-        if state == "working":
-            spinner = Gtk.Spinner(spinning=True, width_request=24, height_request=24)
-            spinner.add_css_class("wf-working")
-            spinner.set_halign(Gtk.Align.CENTER)
-            spinner.set_valign(Gtk.Align.CENTER)
-            self.button.append(spinner)
-            self._spinner = spinner
-            self._icon = None
+        self.button.remove_css_class("wf-recording")
+        self.button.remove_css_class("wf-working")
+        self.button.remove_css_class("wf-expanded")
+
+        if state in ("recording", "working"):
+            self.button.add_css_class(f"wf-{state}")
+            image_name = "listening.svg" if state == "recording" else "waiting.svg"
+            art = Gtk.Picture.new_for_filename(str(ASSETS / image_name))
+            art.set_content_fit(Gtk.ContentFit.CONTAIN)
+            art.set_size_request(64, 64)
+            art.add_css_class("wf-art")
+            self.button.append(art)
+            self.button.add_css_class("wf-expanded")
+            self.button.set_size_request(EXPANDED_WIDTH, SIZE)
+            self._icon = art
+
+            pill = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            pill.add_css_class("wf-pill")
+            pill.add_css_class("wf-pill-recording" if state == "recording" else "wf-pill-working")
+            if state == "recording":
+                dot = Gtk.Label(label="●")
+                dot.add_css_class("wf-pulse")
+                pill.append(dot)
+                caption = "Listening"
+            else:
+                spinner = Gtk.Spinner(spinning=True, width_request=13, height_request=13)
+                pill.append(spinner)
+                caption = "Wait"
+            label = Gtk.Label(label=caption)
+            label.add_css_class("wf-caption")
+            pill.append(label)
+            self.button.append(pill)
+            self._spinner = None
         else:
+            self.button.set_size_request(SIZE, SIZE)
+            if state == "idle":
+                icon = Gtk.Picture.new_for_filename(str(ASSETS / "idle.svg"))
+                icon.set_content_fit(Gtk.ContentFit.CONTAIN)
+                icon.set_size_request(64, 64)
+                icon.add_css_class("wf-art")
+                self.button.append(icon)
+                self._icon = icon
+                self._spinner = None
+                self.state = state
+                try:
+                    STATE_FILE.write_text(state)
+                except OSError:
+                    logging.debug("could not write widget state", exc_info=True)
+                self.button.set_sensitive(True)
+                return
             icon = Gtk.Image.new_from_icon_name(
                 {
                     "idle": "audio-input-microphone-symbolic",
-                    "recording": "media-record-symbolic",
                     "done": "emblem-ok-symbolic",
                     "error": "dialog-warning-symbolic",
                 }.get(state, "audio-input-microphone-symbolic")
             )
-            icon.set_pixel_size(24)
+            icon.set_pixel_size(28)
             icon.add_css_class(f"wf-{state}")
             icon.set_halign(Gtk.Align.CENTER)
             icon.set_valign(Gtk.Align.CENTER)
             self.button.append(icon)
             self._icon = icon
             self._spinner = None
+
         self.state = state
         try:
             STATE_FILE.write_text(state)
@@ -229,7 +277,8 @@ class QiroIcon(Gtk.ApplicationWindow):
 
     def _move_icon(self, desired_x: float, desired_y: float) -> None:
         min_x = self.monitor_x + self.reserved_left
-        max_x = self.monitor_x + self.monitor_width - self.reserved_right - SIZE
+        width = EXPANDED_WIDTH if self.state in ("recording", "working") else SIZE
+        max_x = self.monitor_x + self.monitor_width - self.reserved_right - width
         min_y = self.monitor_y + self.reserved_top
         max_y = self.monitor_y + self.monitor_height - self.reserved_bottom - SIZE
         if max_x < min_x:
@@ -519,6 +568,9 @@ class QiroIcon(Gtk.ApplicationWindow):
         
         if self.state in ("done", "error"):
             self._set_icon("idle")
+        elif self.state in ("recording", "working"):
+            # Restore width if GTK recreated the window during a monitor change.
+            self.button.set_size_request(EXPANDED_WIDTH, SIZE)
         
         self.win.present()
         self.visible = True
