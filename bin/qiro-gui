@@ -18,6 +18,67 @@ die() {
 command -v python3 >/dev/null 2>&1 || die "python3 is not installed"
 [[ -f "$SCRIPT" ]] || die "missing $SCRIPT"
 
+# Installed checkouts update themselves before the widget starts. Check at
+# most every six hours so hotkey launches stay quick while fixes arrive without
+# asking users to rerun the installer.
+if [[ "${QIRO_NO_AUTO_UPDATE:-0}" != "1" ]] && command -v git >/dev/null 2>&1; then
+    REPO_ROOT="$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ -n "$REPO_ROOT" && -d "$REPO_ROOT/.git" ]]; then
+        UPDATE_MARKER="${XDG_RUNTIME_DIR:-/tmp}/qiro/update-check"
+        mkdir -p "$(dirname "$UPDATE_MARKER")"
+        NOW="$(date +%s)"
+        LAST="$(cat "$UPDATE_MARKER" 2>/dev/null || echo 0)"
+        if (( NOW - LAST >= 21600 )); then
+            printf '%s' "$NOW" >"$UPDATE_MARKER"
+            if timeout 8s git -C "$REPO_ROOT" fetch --quiet origin main 2>/dev/null; then
+                # Older installers generated this tracked file from an
+                # embedded copy. Restore only that known generated file so the
+                # fast-forward can install the canonical widget implementation.
+                DIRTY="$(git -C "$REPO_ROOT" diff --name-only)"
+                if [[ "$DIRTY" == "bin/qiro-gui.py" ]]; then
+                    git -C "$REPO_ROOT" checkout -- bin/qiro-gui.py 2>/dev/null || true
+                fi
+                OLD_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
+                if [[ -n "$OLD_HEAD" ]] && \
+                   [[ -z "$(git -C "$REPO_ROOT" status --porcelain)" ]] && \
+                   timeout 8s git -C "$REPO_ROOT" merge --ff-only --quiet origin/main 2>/dev/null; then
+                    NEW_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
+                    if [[ "$OLD_HEAD" != "$NEW_HEAD" ]]; then
+                        # A running daemon has the old code loaded; restart it
+                        # so this invocation uses the newly fetched widget.
+                        RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/qiro"
+                        if [[ -S "$RUNTIME/gui.sock" ]]; then
+                            python3 - "$RUNTIME/gui.sock" "$RUNTIME/gui.lock" <<'PY'
+import fcntl, socket, sys, time
+sock_path, lock_path = sys.argv[1:]
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(0.5)
+        conn.connect(sock_path)
+        conn.sendall(b"quit\n")
+except OSError:
+    pass
+deadline = time.monotonic() + 3
+while time.monotonic() < deadline:
+    try:
+        with open(lock_path, "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            break
+    except BlockingIOError:
+        time.sleep(0.05)
+    except OSError:
+        break
+PY
+                            exec "$SELF" "$@"
+                        fi
+                    fi
+                fi
+            fi
+        fi
+    fi
+fi
+
 # gtk4-layer-shell must be linked before libwayland, otherwise GTK refuses the
 # layer surface. Preloading it is the documented workaround when the library is
 # linked in the wrong order (as it is on some distros). Only preload if found.

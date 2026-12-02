@@ -24,6 +24,11 @@ qiro setup
 
 ## Use
 
+The `qiro-gui` launcher checks GitHub for updates every six hours and applies
+fast-forward updates automatically. If an update changes the running widget,
+it restarts the widget so the new version takes effect. Set
+`QIRO_NO_AUTO_UPDATE=1` to disable update checks.
+
 ### Main way – shortcut key
 
 - **Super+Alt+W** – show the floating icon. Left-click it and speak; left-click again to stop. The text appears where your cursor is.
