@@ -26,9 +26,9 @@ CONF="$HOME/.config/qiro/config"
 if [[ -f "$CONF" ]]; then
     echo "   ✅ Config exists: $CONF"
     if grep -q "GROQ_API_KEY=" "$CONF"; then
-        KEY=$(grep "GROQ_API_KEY=" "$CONF" | cut -d= -f2)
-        if [[ -n "$KEY" && "$KEY" != '""' ]]; then
-            echo "   ✅ API key configured (${KEY:0:8}...)"
+        KEY=$(sed -n 's/^GROQ_API_KEY=//p' "$CONF" | tail -n 1 | tr -d '"' | tr -d "'")
+        if [[ "$KEY" == gsk_* || "$KEY" == sk-* ]]; then
+            echo "   ✅ Groq API key configured"
         else
             echo "   ⚠️  API key empty — run: qiro setup"
         fi

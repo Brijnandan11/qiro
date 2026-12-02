@@ -109,16 +109,34 @@ CONFIG_DIR="$HOME/.config/qiro"
 mkdir -p "$CONFIG_DIR"
 CONF="$CONFIG_DIR/config"
 
-if [[ -z "${GROQ_API_KEY:-}" && ! -f "$CONF" ]]; then
-    read -rp "Groq API key (starts with sk-): " -s K
+config_has_groq_key() {
+    local value
+    [[ -f "$CONF" ]] || return 1
+    value="$(sed -n 's/^GROQ_API_KEY=//p' "$CONF" | tail -n 1)"
+    value="${value#\"}"; value="${value%\"}"
+    value="${value#\'}"; value="${value%\'}"
+    [[ "$value" == gsk_* || "$value" == sk-* ]]
+}
+
+if [[ -z "${GROQ_API_KEY:-}" ]] && ! config_has_groq_key; then
+    read -rp "Groq API key (starts with gsk_): " -s K
     echo
+    if [[ "$K" != gsk_* && "$K" != sk-* ]]; then
+        echo "❌ Groq API keys should start with gsk_"
+        exit 1
+    fi
     printf 'GROQ_API_KEY=%s\n' "$K" > "$CONF"
     chmod 600 "$CONF"
     echo "✅ API key saved"
 fi
 
 # Export for immediate use
-export GROQ_API_KEY="${GROQ_API_KEY:-$(grep -o 'GROQ_API_KEY=[^[:space:]]*' "$CONF" 2>/dev/null | cut -d= -f2)}"
+if [[ -z "${GROQ_API_KEY:-}" ]]; then
+    GROQ_API_KEY="$(sed -n 's/^GROQ_API_KEY=//p' "$CONF" | tail -n 1)"
+    GROQ_API_KEY="${GROQ_API_KEY#\"}"; GROQ_API_KEY="${GROQ_API_KEY%\"}"
+    GROQ_API_KEY="${GROQ_API_KEY#\'}"; GROQ_API_KEY="${GROQ_API_KEY%\'}"
+    export GROQ_API_KEY
+fi
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 6️⃣  Add shortcut keys for ALL major DEs/WMs

@@ -13,7 +13,7 @@ The script installs deps, clones the repo, symlinks the binaries, and prompts yo
 ## Setup your API key (if you skipped it)
 
 ```bash
-qiro setup sk-YOUR_GROQ_API_KEY_HERE
+qiro setup gsk_YOUR_GROQ_API_KEY_HERE
 ```
 
 Or, to be prompted instead:

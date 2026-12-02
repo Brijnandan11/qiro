@@ -352,8 +352,11 @@ case "${1:-toggle}" in
     if [[ -n "${2:-}" ]]; then
       K="$2"
     else
-      read -rp "Groq API key (starts with sk-): " -s K
+      read -rp "Groq API key (starts with gsk_): " -s K
       echo
+    fi
+    if [[ "$K" != gsk_* && "$K" != sk-* ]]; then
+      fail "Groq API keys should start with gsk_"
     fi
     mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/qiro"
     CONF="${XDG_CONFIG_HOME:-$HOME/.config}/qiro/config"

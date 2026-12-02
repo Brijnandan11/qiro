@@ -155,20 +155,29 @@ step "Configuring Groq API key..."
 
 mkdir -p "$CONFIG_DIR"
 
-if [[ -f "$CONFIG_FILE" ]] && grep -q 'GROQ_API_KEY=sk-' "$CONFIG_FILE"; then
+config_has_groq_key() {
+    local value
+    [[ -f "$CONFIG_FILE" ]] || return 1
+    value="$(sed -n 's/^GROQ_API_KEY=//p' "$CONFIG_FILE" | tail -n 1)"
+    value="${value#\"}"; value="${value%\"}"
+    value="${value#\'}"; value="${value%\'}"
+    [[ "$value" == gsk_* || "$value" == sk-* ]]
+}
+
+if [[ -n "${GROQ_API_KEY:-}" ]] || config_has_groq_key; then
     ok "API key already configured"
 else
     echo ""
     echo "Get your free API key at: https://console.groq.com/keys"
-    echo "No credit card required. Key starts with 'sk-'"
+    echo "No credit card required. Groq keys start with 'gsk_'"
     echo ""
     read -rp "Enter Groq API key: " -s GROQ_KEY
     echo ""
     
     if [[ -z "$GROQ_KEY" ]]; then
         warn "No key entered. You can run 'qiro setup' later to add it."
-    elif [[ "$GROQ_KEY" != sk-* ]]; then
-        warn "Key should start with 'sk-'. Saving anyway..."
+    elif [[ "$GROQ_KEY" != gsk_* && "$GROQ_KEY" != sk-* ]]; then
+        warn "Groq keys usually start with 'gsk_'; saving the value for verification..."
         printf 'GROQ_API_KEY=%s\n' "$GROQ_KEY" > "$CONFIG_FILE"
         chmod 600 "$CONFIG_FILE"
         ok "API key saved (verify with: qiro setup)"
@@ -358,7 +367,12 @@ for bin in qiro qiro-gui; do
 done
 
 [[ -f "$CONFIG_FILE" && -s "$CONFIG_FILE" ]] && { ok "Config"; ((checks++)); } || warn "Config missing/empty"
-[[ -n "${GROQ_API_KEY:-}" ]] || grep -q 'GROQ_API_KEY=sk-' "$CONFIG_FILE" 2>/dev/null && { ok "API key"; ((checks++)); } || warn "API key not set"
+if [[ -n "${GROQ_API_KEY:-}" ]] || config_has_groq_key; then
+    ok "API key configured"
+    ((checks++))
+else
+    warn "API key not set — run: qiro setup"
+fi
 
 for dep in pw-record curl jq python3; do
     command -v "$dep" >/dev/null && ((checks++))
