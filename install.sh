@@ -30,7 +30,15 @@ step()   { echo -e "\n${BOLD}${BLUE}▶${NC} ${BOLD}$*${NC}"; }
 # ═══════════════════════════════════════════════════════════════════════════
 # 1. DETECT PACKAGE MANAGER & INSTALL DEPENDENCIES
 # ═══════════════════════════════════════════════════════════════════════════
-step "Installing system dependencies..."
+step "Checking system dependencies..."
+
+dependencies_ready=1
+for dep in curl jq pw-record python3 git; do
+    command -v "$dep" >/dev/null 2>&1 || dependencies_ready=0
+done
+command -v wtype >/dev/null 2>&1 || command -v ydotool >/dev/null 2>&1 || dependencies_ready=0
+python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Gtk4LayerShell", "1.0"); from gi.repository import Gtk, Gtk4LayerShell' \
+    >/dev/null 2>&1 || dependencies_ready=0
 
 install_deps() {
     if command -v apt-get >/dev/null; then
@@ -44,7 +52,7 @@ install_deps() {
             curl jq pipewire-utils python3-gi \
             gtk4 layer-shell ydotool wtype git libnotify
     elif command -v pacman >/dev/null; then
-        sudo pacman -Sy --needed --noconfirm \
+        sudo pacman -S --needed --noconfirm \
             curl jq pipewire python-gobject \
             gtk4 gtk4-layer-shell ydotool wtype git libnotify
     elif command -v zypper >/dev/null; then
@@ -59,8 +67,12 @@ install_deps() {
     fi
 }
 
-install_deps
-ok "Dependencies installed"
+if (( dependencies_ready )); then
+    ok "Required dependencies are already installed"
+else
+    install_deps
+    ok "Dependencies installed"
+fi
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 2. SET UP YDOTOOL DAEMON (for typing on Wayland)
@@ -106,6 +118,11 @@ fi
 step "Setting up qiro repository..."
 
 if [[ -d "$REPO_DIR/.git" ]]; then
+    # Previous installer versions generated this tracked file from an embedded
+    # widget copy. Remove only that known generated modification before pulling.
+    if [[ "$(git -C "$REPO_DIR" diff --name-only)" == "bin/qiro-gui.py" ]]; then
+        git -C "$REPO_DIR" checkout -- bin/qiro-gui.py
+    fi
     git -C "$REPO_DIR" pull --ff-only --quiet
     ok "Repository updated"
 else
@@ -389,16 +406,3 @@ echo "📁 Config: $CONFIG_FILE"
 echo "📝 History: $REPO_DIR/history/"
 echo ""
 echo -e "${BLUE}Happy dictating! 🎙️${NC}"
-PYEOF
-
-# Make the actual install.sh executable
-chmod +x /home/brij/wispeflow/install.sh
-echo ""
-echo "✅ Created production-ready install.sh at /home/brij/wispeflow/install.sh"
-echo ""
-echo "To publish, copy this to your repo:"
-echo "  cp /home/brij/wispeflow/install.sh ~/qiro/install.sh"
-echo "  git add install.sh && git commit -m 'feat: universal one-command installer' && git push"
-echo ""
-echo "Users will then run:"
-echo "  bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Brijnandan11/qiro/main/install.sh)\""

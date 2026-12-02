@@ -9,7 +9,17 @@ set -euo pipefail
 # ═══════════════════════════════════════════════════════════════════════════
 echo "📦 Installing dependencies..."
 
-if command -v apt-get >/dev/null; then
+dependencies_ready=1
+for dep in curl jq pw-record python3 git; do
+    command -v "$dep" >/dev/null 2>&1 || dependencies_ready=0
+done
+command -v wtype >/dev/null 2>&1 || command -v ydotool >/dev/null 2>&1 || dependencies_ready=0
+python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Gtk4LayerShell", "1.0"); from gi.repository import Gtk, Gtk4LayerShell' \
+    >/dev/null 2>&1 || dependencies_ready=0
+
+if (( dependencies_ready )); then
+    echo "✅ Required dependencies are already installed"
+elif command -v apt-get >/dev/null; then
     sudo apt-get update -y
     sudo apt-get install -y \
         curl jq pipewire python3-gi \
@@ -21,7 +31,7 @@ elif command -v dnf >/dev/null; then
         gtk4 layer-shell ydotool wtype git \
         libnotify
 elif command -v pacman >/dev/null; then
-    sudo pacman -Sy --needed curl jq pipewire python-gobject \
+    sudo pacman -S --needed curl jq pipewire python-gobject \
         gtk4 gtk4-layer-shell ydotool wtype git \
         libnotify
 elif command -v zypper >/dev/null; then
