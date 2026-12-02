@@ -58,7 +58,7 @@ qiro status        # recording | idle
 | --- | --- | --- |
 | `GROQ_API_KEY` | — | required, free |
 | `MODE` | `translate` | `translate` = any language → English; `transcribe` keeps source language |
-| `STT_MODEL` | `whisper-large-v3` | or `whisper-large-v3-turbo` for lower latency |
+| `STT_MODEL` | `whisper-large-v3` | Supports translation; `whisper-large-v3-turbo` is faster in `transcribe` mode |
 | `CLEANUP_MODEL` | `openai/gpt-oss-20b` | any Groq chat model |
 | `CLEANUP_LEVEL` | `light` | `none` / `light` / `medium` / `high` |
 | `MIC_SOURCE` | system default | see `pactl list short sources` |

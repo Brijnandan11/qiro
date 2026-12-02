@@ -10,8 +10,9 @@ GROQ_API_KEY=""
 # transcribe = keep the source language
 MODE="translate"
 
-# whisper-large-v3-turbo (fast) or whisper-large-v3 (most accurate)
-STT_MODEL="whisper-large-v3-turbo"
+# whisper-large-v3 supports both translation and transcription.
+# whisper-large-v3-turbo is faster but only supports transcribe mode.
+STT_MODEL="whisper-large-v3"
 
 # Cleanup model on Groq. openai/gpt-oss-20b is fast and on the free tier.
 CLEANUP_MODEL="openai/gpt-oss-20b"

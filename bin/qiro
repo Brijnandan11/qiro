@@ -25,7 +25,7 @@ API_BASE="https://api.groq.com/openai/v1"
 # ---------------------------------------------------------------- config -----
 
 GROQ_API_KEY="${GROQ_API_KEY:-}"
-STT_MODEL="whisper-large-v3-turbo"
+STT_MODEL="whisper-large-v3"
 CLEANUP_MODEL="openai/gpt-oss-20b"
 CLEANUP_LEVEL="light"      # none | light | medium | high
 MODE="translate"           # translate (any language -> English) | transcribe
@@ -217,6 +217,11 @@ transcribe() {
     endpoint="$API_BASE/audio/transcriptions"   # keeps source language
   fi
   model="$STT_MODEL"
+  # Groq's turbo model does not implement the translation endpoint. Keep
+  # translate mode functional even when an older config explicitly selects it.
+  if [[ "$MODE" == "translate" && "$model" == "whisper-large-v3-turbo" ]]; then
+    model="whisper-large-v3"
+  fi
 
   local resp http_code api_message
   resp="$(curl -sS --connect-timeout 5 --max-time 60 -w $'\n%{http_code}' "$endpoint" \
