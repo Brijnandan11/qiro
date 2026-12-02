@@ -19,9 +19,9 @@ gi.require_version("Gtk4LayerShell", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
 
-SIZE = 48
-EXPANDED_WIDTH = 96
-WAIT_WIDTH = 72
+SIZE = 76
+EXPANDED_WIDTH = 132
+WAIT_WIDTH = 104
 DRAG_THRESHOLD = 4
 ASSETS = Path(__file__).resolve().parent.parent / "assets" / "widget"
 
@@ -99,8 +99,8 @@ class QiroIcon(Gtk.ApplicationWindow):
         css = Gtk.CssProvider()
         css.load_from_string("""
         .wf-button {
-            min-width: 48px;
-            min-height: 48px;
+            min-width: 76px;
+            min-height: 76px;
             background: transparent;
             border: none;
             box-shadow: none;
@@ -116,9 +116,9 @@ class QiroIcon(Gtk.ApplicationWindow):
             padding: 0;
         }
         .wf-button:hover, .wf-button:active { background: transparent; border: none; box-shadow: none; }
-        .wf-button.wf-expanded { min-height: 48px; }
-        .wf-art { min-width: 44px; min-height: 44px; }
-        .wf-caption { color: #fff; font: 500 11px sans-serif; text-shadow: 0 1px 3px rgba(0,0,0,0.9); }
+        .wf-button.wf-expanded { min-height: 76px; }
+        .wf-art { min-width: 72px; min-height: 72px; }
+        .wf-caption { color: #fff; font: 500 13px sans-serif; text-shadow: 0 1px 3px rgba(0,0,0,0.9); }
         .wf-idle { color: #e6e6e6; }
         .wf-done { color: #34c759; }
         .wf-error { color: #ff9500; }
@@ -171,7 +171,7 @@ class QiroIcon(Gtk.ApplicationWindow):
             image_name = "listening.svg" if state == "recording" else "waiting.svg"
             art = Gtk.Picture.new_for_filename(str(ASSETS / image_name))
             art.set_content_fit(Gtk.ContentFit.CONTAIN)
-            art.set_size_request(44, 44)
+            art.set_size_request(72, 72)
             art.add_css_class("wf-art")
             self.button.append(art)
             self.button.add_css_class("wf-expanded")
@@ -187,7 +187,7 @@ class QiroIcon(Gtk.ApplicationWindow):
             if state == "idle":
                 icon = Gtk.Picture.new_for_filename(str(ASSETS / "idle.svg"))
                 icon.set_content_fit(Gtk.ContentFit.CONTAIN)
-                icon.set_size_request(44, 44)
+                icon.set_size_request(72, 72)
                 icon.add_css_class("wf-art")
                 self.button.append(icon)
                 self._icon = icon
