@@ -1,0 +1,28 @@
+# wispeflow configuration
+# Copy to ~/.config/wispeflow/config and fill in the key.
+
+# --- required -------------------------------------------------------------
+# Free key from https://console.groq.com/keys (no card required).
+GROQ_API_KEY=""
+
+# --- optional -------------------------------------------------------------
+# translate  = any language in, English out (default, matches Wispr Flow)
+# transcribe = keep the source language
+MODE="translate"
+
+# whisper-large-v3 (most accurate) or whisper-large-v3-turbo (faster)
+STT_MODEL="whisper-large-v3"
+
+# Cleanup model on Groq. openai/gpt-oss-20b is fast and on the free tier.
+CLEANUP_MODEL="openai/gpt-oss-20b"
+
+# How hard the cleanup pass edits, mirroring Flow's Auto Cleanup levels:
+# none | light | medium | high
+CLEANUP_LEVEL="light"
+
+# Microphone. Leave empty for the system default.
+# List sources with: pactl list short sources
+MIC_SOURCE=""
+
+# type | clipboard | both
+OUTPUT="type"

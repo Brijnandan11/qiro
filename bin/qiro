@@ -1,0 +1,396 @@
+#!/usr/bin/env bash
+# qiro — cloud push-to-talk dictation for Linux/Wayland.
+#
+# Press the hotkey to start recording, press again to stop. The clip is sent to
+# Groq (free tier), translated to English if needed, cleaned of filler words and
+# spoken self-corrections, then typed into whatever window has focus.
+#
+# No model runs locally. Only curl, jq, pw-record and wtype/ydotool are used.
+
+set -uo pipefail
+
+VERSION="1.0.0"
+
+# Resolve the install directory so .env is found even when we are invoked
+# through the ~/.local/bin symlink.
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd || printf '%s' "$HOME/qiro")"
+
+CONF="${QIRO_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/qiro/config}"
+ENV_FILE="${QIRO_ENV:-$ROOT/.env}"
+STATE="${XDG_RUNTIME_DIR:-/tmp}/qiro"
+HISTORY="$ROOT/history"
+API_BASE="https://api.groq.com/openai/v1"
+
+# ---------------------------------------------------------------- config -----
+
+GROQ_API_KEY="${GROQ_API_KEY:-}"
+STT_MODEL="whisper-large-v3"
+CLEANUP_MODEL="openai/gpt-oss-20b"
+CLEANUP_LEVEL="light"      # none | light | medium | high
+MODE="translate"           # translate (any language -> English) | transcribe
+MIC_SOURCE=""              # empty = system default microphone
+OUTPUT="type"              # type | clipboard | both
+SILENCE_WARN=0
+
+# Read KEY=VALUE files (config and .env) without executing them. Empty values
+# are skipped, so an empty GROQ_API_KEY= in one file never blanks the key that
+# another file supplied. Values from later files win when they are set.
+load_file() {
+  local f="$1" line key val
+  [[ -f "$f" && -r "$f" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*(\#|$) ]] && continue          # comment / blank
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    key="${key//[[:space:]]/}"
+    val="${line#*=}"
+    val="${val#"${val%%[![:space:]]*}"}"                       # trim leading space
+    [[ "$val" == \"*\" || "$val" == \'*\' ]] && val="${val:1:${#val}-2}"  # strip quotes
+    val="${val%$'\r'}"
+    [[ -z "$val" ]] && continue
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    printf -v "$key" '%s' "$val"
+  done < "$f"
+}
+
+# .env beside the install first, then the user config on top of it.
+load_file "$ENV_FILE"
+load_file "$CONF"
+
+export GROQ_API_KEY
+
+# ---------------------------------------------------------------- helpers ----
+
+# Silent unless a terminal is attached (the hotkey runs us with no TTY), but
+# always succeed so the script's exit status reflects the actual outcome.
+say()  { [[ -t 2 ]] && printf '%s\n' "$*" >&2; return 0; }
+fail() {
+  say "qiro: $*"
+  mkdir -p "$STATE" 2>/dev/null
+  printf '%s' "$*" >"$STATE/last_error" 2>/dev/null
+  notify "qiro" "$*" "dialog-error"
+  exit 1
+}
+
+# The desktop widget drives the same commands and shows its own status, so it
+# sets QIRO_QUIET=1 to suppress the duplicate notifications.
+notify() {
+  [[ "${QIRO_QUIET:-0}" == "1" ]] && return 0
+  local title="$1" body="$2" icon="${3:-audio-input-microphone}"
+  command -v notify-send >/dev/null 2>&1 && \
+    notify-send -a qiro -i "$icon" -t 3000 "$title" "$body" >/dev/null 2>&1
+  return 0
+}
+
+need() { command -v "$1" >/dev/null 2>&1 || fail "missing dependency: $1"; }
+
+# Pick a working Wayland text-injection tool.
+# ydotool injects real keycodes through uinput, so it keeps working on
+# compositors that ignore wtype's temporary keymap (Hyprland 0.56+ does).
+type_text() {
+  local text="$1" yd_delay=(-d 1)
+
+  if command -v ydotool >/dev/null 2>&1 \
+     && [[ -S "${YDOTOOL_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/.ydotool_socket}" ]]; then
+    # ydotool 1.x calls the option --key-delay; older builds only had --delay.
+    if ydotool type --help 2>&1 | grep -q -- '--key-delay'; then
+      yd_delay=(-d 1)
+    elif ydotool type --help 2>&1 | grep -q -- '--delay'; then
+      yd_delay=(--delay 1)
+    fi
+    ydotool type "${yd_delay[@]}" -- "$text" 2>/dev/null && return 0
+  fi
+
+  if command -v wtype >/dev/null 2>&1 && wtype -- "$text" 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+copy_text() {
+  command -v wl-copy >/dev/null 2>&1 && printf '%s' "$1" | wl-copy 2>/dev/null
+}
+
+# ------------------------------------------------------------ recording ------
+
+recorder_pid() {
+  [[ -f "$STATE/pid" ]] || return 1
+  local pid; pid="$(cat "$STATE/pid" 2>/dev/null)"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && printf '%s' "$pid" && return 0
+  return 1
+}
+
+# Finalise one recorder: SIGINT so pw-record writes the WAV header, then
+# SIGKILL if it is still alive. Never returns until the process is gone.
+finalize_recorder() {
+  local pid="$1"
+  kill -INT "$pid" 2>/dev/null
+  for _ in $(seq 1 40); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.05
+  done
+  kill -KILL "$pid" 2>/dev/null
+  for _ in $(seq 1 20); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.05
+  done
+  return 0
+}
+
+# Recorders still writing our clip: the tracked one plus any orphan left by a
+# crash or an interrupted stop. A stray keeps appending to clip.wav and would
+# corrupt the next take, so callers must clear these before starting.
+stray_recorders() {
+  local p cmd
+  for p in $(pgrep -f -- 'pw-record' 2>/dev/null); do
+    [[ "$p" == "$$" ]] && continue
+    cmd="$(tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null)"
+    [[ "$cmd" == *'pw-record'* && "$cmd" == *"$STATE/clip.wav"* ]] && printf '%s\n' "$p"
+  done
+  return 0
+}
+
+kill_strays() {
+  local p
+  for p in $(stray_recorders); do finalize_recorder "$p"; done
+  return 0
+}
+
+start_recording() {
+  need pw-record
+  mkdir -p "$STATE" "$HISTORY"
+  rm -f "$STATE/last_error"
+
+  # Already recording (double tap, or two bindings): don't spawn a second
+  # recorder, which would orphan the first one.
+  if recorder_pid >/dev/null; then
+    say "already recording"
+    return 0
+  fi
+
+  kill_strays
+
+  local args=(--rate 16000 --channels 1 --format s16)
+  [[ -n "$MIC_SOURCE" ]] && args+=(--target "$MIC_SOURCE")
+
+  rm -f "$STATE/clip.wav"
+  # setsid so the recorder survives the spawning shell (the Hyprland binding).
+  setsid pw-record "${args[@]}" "$STATE/clip.wav" >/dev/null 2>&1 &
+  printf '%s' "$!" >"$STATE/pid"
+  printf '%s' "$(date +%s)" >"$STATE/started"
+
+  notify "Listening…" "Press the hotkey again to insert text" "audio-input-microphone"
+  say "recording started (pid $!)"
+}
+
+stop_recording() {
+  local pid clip="$STATE/clip.wav"
+  pid="$(recorder_pid)" || { rm -f "$STATE/pid"; say "nothing recording"; return 0; }
+  rm -f "$STATE/last_error"
+
+  finalize_recorder "$pid"
+  kill_strays
+  rm -f "$STATE/pid"
+
+  [[ -s "$clip" ]] || { notify "qiro" "No audio captured" "dialog-warning"; return 1; }
+
+  local started duration
+  started="$(cat "$STATE/started" 2>/dev/null || echo 0)"
+  duration=$(( $(date +%s) - started ))
+  if (( duration < 1 )); then
+    notify "qiro" "Too short — hold the hotkey a bit longer" "dialog-warning"
+    return 1
+  fi
+
+  transcribe_and_insert "$clip"
+}
+
+# ------------------------------------------------------------- cloud ---------
+
+transcribe() {
+  local wav="$1" endpoint model
+
+  if [[ "$MODE" == "translate" ]]; then
+    endpoint="$API_BASE/audio/translations"     # always English out
+  else
+    endpoint="$API_BASE/audio/transcriptions"   # keeps source language
+  fi
+  model="$STT_MODEL"
+
+  local resp
+  resp="$(curl -sS --max-time 60 "$endpoint" \
+      -H "Authorization: Bearer $GROQ_API_KEY" \
+      -F "file=@$wav" \
+      -F "model=$model" \
+      -F "response_format=json" \
+      -F "temperature=0" 2>&1)" || fail "network error contacting Groq"
+
+  # Surface API errors instead of silently typing nothing.
+  if printf '%s' "$resp" | jq -e '.error' >/dev/null 2>&1; then
+    fail "$(printf '%s' "$resp" | jq -r '.error.message // .error')"
+  fi
+
+  printf '%s' "$resp" | jq -r '.text // empty'
+}
+
+cleanup_prompt() {
+  local level="$1"
+  case "$level" in
+    light)  echo "Remove only filler words (um, uh, like, you know) and fix grammar and punctuation. Keep every clause, detail, name, and number exactly as spoken; never shorten, summarize, reword, or drop content." ;;
+    medium) echo "Remove filler words and fix grammar, and improve clarity and flow without dropping, shortening, or summarizing any content." ;;
+    high)   echo "Polish wording and sentence flow, but keep every fact, clause, and detail; do not summarize or omit anything." ;;
+    *)      echo "Only remove filler words and spoken self-corrections. Do not drop any other content." ;;
+  esac
+}
+
+# Does this transcript actually need the cleanup model? Clean speech can skip
+# the second API call entirely, which removes most of the wait.
+needs_cleanup() {
+  local t="$1"
+  # Fillers, correction cues, or a comma-wrapped "like".
+  printf '%s' "$t" | grep -Eiq \
+    '(^|[^[:alnum:]_])(um|uh|erm|hmm|ah|you know|i mean|sort of|kind of)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(no,?[[:space:]]+no|actually|rather|sorry|wait|correction|scratch that|let me rephrase|instead)([^[:alnum:]_]|$)|,[[:space:]]*like[[:space:]]*,' && return 0
+  # A stuttered whole word ("the the"). Kept separate: a back-reference inside
+  # the alternation above is rejected by GNU grep.
+  printf '%s' "$t" | grep -Eiq '(^|[^[:alnum:]_])([[:alnum:]]+)[[:space:]]+\2([^[:alnum:]_]|$)' && return 0
+  return 1
+}
+
+clean_text() {
+  local raw="$1"
+  [[ "$CLEANUP_LEVEL" == "none" ]] && { printf '%s' "$raw"; return 0; }
+
+  local instruction payload resp
+  instruction="$(cleanup_prompt "$CLEANUP_LEVEL")"
+
+  payload="$(jq -n \
+      --arg model "$CLEANUP_MODEL" \
+      --arg sys "$instruction" \
+      --arg user "$raw" \
+      '{
+        model: $model,
+        temperature: 0,
+        max_tokens: 1024,
+        messages: [
+          { role: "system",
+            content: ("You turn dictated speech into text ready to paste. " + $sys +
+                      " Apply spoken self-corrections, i.e. when the speaker says \"actually\" or restates something, keep only the final intended version. Fix punctuation and capitalisation. Preserve names, numbers, code, and commands exactly. Never omit a clause, detail, or instruction; the only words you may remove are filler words and speech the speaker explicitly retracted or corrected. For example, \"We need 10 persons for the job. No no no, we need 12 persons.\" becomes \"We need 12 persons for the job.\" — the correction changes 10 to 12, not the rest of the sentence. Output only the resulting text, with no preamble, quotes, or explanation. If the input is already clean, return it unchanged.") },
+          { role: "user", content: $user }
+        ]
+      }')"
+
+  resp="$(curl -sS --max-time 45 "$API_BASE/chat/completions" \
+      -H "Authorization: Bearer $GROQ_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d "$payload" 2>/dev/null)"
+
+  local out
+  out="$(printf '%s' "$resp" | jq -r '.choices[0].message.content // empty' 2>/dev/null)"
+
+  if [[ -z "$out" ]]; then
+    say "cleanup unavailable, using punctuation-only fallback"
+    # Fallback: strip obvious fillers so the user still gets usable text.
+    printf '%s' "$raw" | sed -E 's/\b([Uu]m|[Uu]h|[Ee]rm|[Hh]mm)\b[,.]?\s*//g; s/[[:space:]]{2,}/ /g' | sed 's/^[[:space:]]*//'
+    return 0
+  fi
+
+  # Strip wrapping quotes the model may add.
+  printf '%s' "$out" | sed -E '1s/^"(.*)"$/\1/'
+}
+
+# -------------------------------------------------------------- pipeline -----
+
+transcribe_and_insert() {
+  local wav="$1" raw text
+
+  [[ -n "$GROQ_API_KEY" ]] || fail "no API key — set GROQ_API_KEY in $CONF"
+  need curl; need jq
+
+  notify "Transcribing…" "sending audio to Groq" "network-transmit-receive"
+  raw="$(transcribe "$wav")"
+
+  # Audio is never kept: drop the clip as soon as it has been transcribed.
+  rm -f "$wav"
+
+  if [[ -z "${raw//[[:space:]]/}" ]]; then
+    notify "qiro" "No speech detected" "dialog-warning"
+    return 1
+  fi
+
+  if [[ "$CLEANUP_LEVEL" == "light" ]] && ! needs_cleanup "$raw"; then
+    # Nothing to strip or correct: the raw transcript is already final.
+    text="$raw"
+    say "clean transcript, skipped cleanup"
+  else
+    text="$(clean_text "$raw")"
+  fi
+  text="${text%$'\n'}"
+
+  printf '[%s] RAW: %s\n[%s] OUT: %s\n\n' \
+    "$(date -Is)" "$raw" "$(date -Is)" "$text" >>"$HISTORY/$(date +%Y-%m).log"
+
+  case "$OUTPUT" in
+    clipboard) copy_text "$text"; notify "Copied" "transcript on the clipboard" "edit-copy" ;;
+    both)      copy_text "$text"; type_text "$text" || notify "qiro" "could not type — text is on the clipboard" "dialog-warning" ;;
+    *)
+      if ! type_text "$text"; then
+        copy_text "$text"
+        notify "qiro" "could not type — text copied to clipboard instead" "dialog-warning"
+      fi
+      ;;
+  esac
+
+  say "→ $text"
+}
+
+# ----------------------------------------------------------------- main ------
+
+case "${1:-toggle}" in
+  setup)
+    # qiro setup [KEY]  – store Groq API key
+    if [[ -n "${2:-}" ]]; then
+      K="$2"
+    else
+      read -rp "Groq API key (starts with sk-): " -s K
+      echo
+    fi
+    mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/qiro"
+    CONF="${XDG_CONFIG_HOME:-$HOME/.config}/qiro/config"
+    printf 'GROQ_API_KEY=%s\n' "$K" > "$CONF"
+    chmod 600 "$CONF"
+    echo "Key saved to $CONF"
+    ;;
+  toggle)
+    if recorder_pid >/dev/null; then stop_recording; else start_recording; fi
+    ;;
+  start) start_recording ;;
+  stop)  stop_recording ;;
+  cancel)
+    if pid="$(recorder_pid)"; then finalize_recorder "$pid"; fi
+    kill_strays
+    rm -f "$STATE/pid" "$STATE/clip.wav"
+    notify "qiro" "cancelled" "dialog-information"
+    ;;
+  status)
+    if recorder_pid >/dev/null; then echo "recording"; else echo "idle"; fi
+    ;;
+  --version|-V) echo "qiro $VERSION" ;;
+  --help|-h)
+    cat <<'EOF'
+qiro — cloud push-to-talk dictation
+
+Usage: qiro [command]
+
+  setup [KEY]       save your Groq API key (prompts if omitted)
+  toggle (default)  start recording, or stop and insert text if already recording
+  start             start recording
+  stop              stop, transcribe, clean, and type into the focused window
+  cancel            discard the current recording
+  status            print "recording" or "idle"
+
+Config: ~/.config/qiro/config
+EOF
+    ;;
+  *) fail "unknown command: $1 (try --help)" ;;
+esac

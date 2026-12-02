@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# gtk4-layer-shell must be linked before libwayland, otherwise GTK refuses the
+# layer surface. Preloading it is the documented workaround when the library is
+# linked in the wrong order (as it is on this system).
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+HERE="$(dirname "$SELF")"
+LIB="${QIRO_LAYER_SHELL_LIB:-}"
+
+if [[ -z "$LIB" ]]; then
+  for candidate in \
+      /usr/lib/libgtk4-layer-shell.so.0 \
+      /usr/lib64/libgtk4-layer-shell.so.0 \
+      /usr/local/lib/libgtk4-layer-shell.so.0; do
+    if [[ -r "$candidate" ]]; then
+      LIB="$candidate"
+      break
+    fi
+  done
+fi
+
+if [[ -n "$LIB" ]]; then
+  export LD_PRELOAD="$LIB${LD_PRELOAD:+:$LD_PRELOAD}"
+fi
+
+exec python3 "$HERE/qiro-gui.py" "$@"

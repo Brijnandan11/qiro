@@ -1,0 +1,29 @@
+# --- secrets ---------------------------------------------------------------
+# Holds GROQ_API_KEY. Never commit this; commit etc/config.example instead.
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# --- user data -------------------------------------------------------------
+# Dictation transcripts are personal. Local only.
+history/
+*.log
+
+# --- audio ----------------------------------------------------------------
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.opus
+*.webm
+clips/
+re/bundles/
+
+# --- editor / OS noise -----------------------------------------------------
+*.swp
+*~
+.DS_Store
+__pycache__/
+node_modules/
