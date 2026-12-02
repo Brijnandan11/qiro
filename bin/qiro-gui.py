@@ -735,14 +735,53 @@ class QiroIcon(Gtk.ApplicationWindow):
         Gtk.Application.get_default().quit()
 
 
-def send_command(cmd: str) -> None:
+def send_command(cmd: str) -> bool:
     try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.connect(str(SOCK))
-        s.sendall((cmd + "\n").encode())
-        s.close()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            s.connect(str(SOCK))
+            s.sendall((cmd + "\n").encode())
+        return True
     except Exception as exc:
         logging.error("send_command %s failed: %s", cmd, exc)
+        return False
+
+
+def _recover_stale_daemon(lock_fd: int, cmd: str) -> bool:
+    """Recover a wedged GUI that owns the lock but has a dead command socket."""
+    try:
+        state = STATE_FILE.read_text().strip()
+    except OSError:
+        state = ""
+    if state in ("recording", "working"):
+        logging.error("GUI socket failed while state is %s; leaving active take alone", state)
+        return False
+
+    try:
+        pid = int(PIDFILE.read_text().strip())
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        if str(Path(__file__).resolve()) not in command:
+            return False
+        os.kill(pid, 15)
+    except (OSError, ValueError):
+        pass
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            import fcntl
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                SOCK.unlink(missing_ok=True)
+            except OSError:
+                pass
+            logging.warning("recovered stale GUI process; starting a fresh widget")
+            return True
+        except BlockingIOError:
+            time.sleep(0.05)
+        except OSError:
+            break
+    return send_command(cmd)
 
 
 def main() -> None:
@@ -753,8 +792,8 @@ def main() -> None:
     except Exception:
         # Another daemon is running; forward command.
         cmd = sys.argv[1] if len(sys.argv) > 1 else "toggle"
-        send_command(cmd)
-        return
+        if send_command(cmd) or not _recover_stale_daemon(lock_fd, cmd):
+            return
 
     # become daemon
     try:

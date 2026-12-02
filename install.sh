@@ -219,15 +219,16 @@ log "Detected: ${WM:-unknown}"
 add_hyprland() {
     local conf="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.conf"
     [[ -f "$conf" ]] || return
-    if ! grep -q "qiro-gui toggle" "$conf"; then
-        cat >> "$conf" <<'EOF'
+    # Remove the old generated lines every run so stale modifier variables or
+    # changed commands are repaired instead of being mistaken for an install.
+    sed -i -E '/^[[:space:]]*bind[[:space:]]*=.*qiro-gui (toggle|cancel)/d; /^[[:space:]]*# qiro dictation$/d' "$conf"
+    cat >> "$conf" <<EOF
 
 # qiro dictation
-bind = $mainMod ALT, W, exec, ~/.local/bin/qiro-gui toggle
-bind = $mainMod ALT, X, exec, ~/.local/bin/qiro-gui cancel
+bind = SUPER ALT, W, exec, $HOME/.local/bin/qiro-gui toggle
+bind = SUPER ALT, X, exec, $HOME/.local/bin/qiro-gui cancel
 EOF
-        ok "Hyprland hotkeys added (reload: hyprctl reload)"
-    else ok "Hyprland hotkeys already present"; fi
+    ok "Hyprland hotkeys configured (reload: hyprctl reload)"
 }
 
 add_sway() {
