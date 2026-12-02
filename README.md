@@ -24,10 +24,10 @@ qiro setup
 
 ## Use
 
-The `qiro-gui` launcher checks GitHub for updates every six hours and applies
-fast-forward updates automatically. If an update changes the running widget,
-it restarts the widget so the new version takes effect. Set
-`QIRO_NO_AUTO_UPDATE=1` to disable update checks.
+Run `qiro-update` to update qiro with one command. The `qiro-gui` launcher also
+checks GitHub when opened; if it applies a newer commit, it shows a desktop
+notification and restarts the widget so the update takes effect. Set
+`QIRO_NO_AUTO_UPDATE=1` to disable automatic checks.
 
 ### Main way – shortcut key
 
@@ -39,9 +39,11 @@ it restarts the widget so the new version takes effect. Set
 ### Alternative – CLI commands (no GUI needed)
 
 ```bash
+qiro-update        # update now with one command
 qiro-gui show      # show the icon (starts daemon if needed)
 qiro-gui hide      # hide / cancel
 qiro-gui status    # recording | idle
+qiro-update        # update qiro to the latest commit
 
 qiro               # toggle recording without the widget
 qiro start         # begin recording
@@ -81,6 +83,7 @@ result cannot be guaranteed.
 ```
 bin/qiro          the recorder/transcriber
 bin/qiro-gui      the floating dictation widget
+bin/qiro-update   one-command updater
 etc/config.example     config template
 history/               transcripts
 ```

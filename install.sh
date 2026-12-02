@@ -33,7 +33,7 @@ step()   { echo -e "\n${BOLD}${BLUE}▶${NC} ${BOLD}$*${NC}"; }
 step "Checking system dependencies..."
 
 dependencies_ready=1
-for dep in curl jq pw-record python3 git; do
+for dep in curl jq pw-record python3 git notify-send; do
     command -v "$dep" >/dev/null 2>&1 || dependencies_ready=0
 done
 command -v wtype >/dev/null 2>&1 || command -v ydotool >/dev/null 2>&1 || dependencies_ready=0
@@ -138,7 +138,8 @@ step "Installing binaries..."
 mkdir -p "$BIN_DIR"
 ln -sfn "$REPO_DIR/bin/qiro"     "$BIN_DIR/qiro"
 ln -sfn "$REPO_DIR/bin/qiro-gui" "$BIN_DIR/qiro-gui"
-chmod +x "$REPO_DIR/bin/qiro" "$REPO_DIR/bin/qiro-gui"
+ln -sfn "$REPO_DIR/bin/qiro-update" "$BIN_DIR/qiro-update"
+chmod +x "$REPO_DIR/bin/qiro" "$REPO_DIR/bin/qiro-gui" "$REPO_DIR/bin/qiro-update"
 ok "Binaries linked to $BIN_DIR"
 
 # Add to PATH if needed
@@ -362,7 +363,7 @@ EOF
 step "Verifying installation..."
 
 checks=0
-for bin in qiro qiro-gui; do
+for bin in qiro qiro-gui qiro-update; do
     command -v "$bin" >/dev/null && { ok "$bin"; ((checks++)); } || err "$bin not in PATH"
 done
 

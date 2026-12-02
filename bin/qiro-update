@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# qiro-update — fast-forward the installed qiro checkout in one command.
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+ROOT="$(git -C "$(dirname "$SELF")" rev-parse --show-toplevel 2>/dev/null || true)"
+if [[ -z "$ROOT" || ! -d "$ROOT/.git" ]]; then
+    echo "qiro-update: run this from an installed qiro checkout" >&2
+    exit 1
+fi
+
+RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/qiro"
+GUI_STATE="$(cat "$RUNTIME/gui_state.json" 2>/dev/null || true)"
+if [[ "$("$ROOT/bin/qiro" status 2>/dev/null || true)" == "recording" || \
+      ( -S "$RUNTIME/gui.sock" && ( "$GUI_STATE" == "recording" || "$GUI_STATE" == "working" ) ) ]]; then
+    echo "qiro-update: finish the current recording or transcription before updating" >&2
+    exit 1
+fi
+
+if ! timeout 10s git -C "$ROOT" fetch --quiet origin main; then
+    echo "qiro-update: could not reach GitHub; try again when online" >&2
+    exit 1
+fi
+
+# Older installers generated this tracked file from an embedded copy.
+DIRTY="$(git -C "$ROOT" diff --name-only)"
+if [[ "$DIRTY" == "bin/qiro-gui.py" ]]; then
+    git -C "$ROOT" checkout -- bin/qiro-gui.py
+fi
+if [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
+    echo "qiro-update: local changes found in $ROOT; commit or back them up before updating" >&2
+    exit 1
+fi
+
+OLD_HEAD="$(git -C "$ROOT" rev-parse HEAD)"
+if ! git -C "$ROOT" merge --ff-only --quiet origin/main; then
+    echo "qiro-update: update is not a fast-forward; inspect $ROOT manually" >&2
+    exit 1
+fi
+NEW_HEAD="$(git -C "$ROOT" rev-parse HEAD)"
+if [[ "$OLD_HEAD" == "$NEW_HEAD" ]]; then
+    echo "qiro is already up to date ($(git -C "$ROOT" rev-parse --short HEAD))"
+    exit 0
+fi
+
+SHORT_HEAD="$(git -C "$ROOT" rev-parse --short HEAD)"
+echo "qiro updated to $SHORT_HEAD"
+if command -v notify-send >/dev/null 2>&1; then
+    notify-send -a qiro -i software-update-available "qiro updated" "Installed version $SHORT_HEAD" >/dev/null 2>&1 || true
+fi
+
+# Restart an active widget so its process loads the new code.
+RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/qiro"
+if [[ -S "$RUNTIME/gui.sock" ]]; then
+    python3 - "$RUNTIME/gui.sock" "$RUNTIME/gui.lock" <<'PY'
+import fcntl, socket, sys, time
+sock_path, lock_path = sys.argv[1:]
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(0.5)
+        conn.connect(sock_path)
+        conn.sendall(b"quit\n")
+except OSError:
+    pass
+deadline = time.monotonic() + 3
+while time.monotonic() < deadline:
+    try:
+        with open(lock_path, "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            break
+    except BlockingIOError:
+        time.sleep(0.05)
+    except OSError:
+        break
+PY
+    nohup "$ROOT/bin/qiro-gui" show >/dev/null 2>&1 </dev/null &
+fi

@@ -179,6 +179,10 @@ class QiroIcon(Gtk.ApplicationWindow):
             self._spinner = None
         self.state = state
         try:
+            STATE_FILE.write_text(state)
+        except OSError:
+            logging.debug("could not write widget state", exc_info=True)
+        try:
             self.button.set_sensitive(state not in ("working",))
         except Exception:
             pass
@@ -670,6 +674,10 @@ class QiroIcon(Gtk.ApplicationWindow):
         try:
             if SOCK.exists():
                 SOCK.unlink()
+        except Exception:
+            pass
+        try:
+            STATE_FILE.unlink(missing_ok=True)
         except Exception:
             pass
         Gtk.Application.get_default().quit()

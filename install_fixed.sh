@@ -10,7 +10,7 @@ set -euo pipefail
 echo "📦 Installing dependencies..."
 
 dependencies_ready=1
-for dep in curl jq pw-record python3 git; do
+for dep in curl jq pw-record python3 git notify-send; do
     command -v "$dep" >/dev/null 2>&1 || dependencies_ready=0
 done
 command -v wtype >/dev/null 2>&1 || command -v ydotool >/dev/null 2>&1 || dependencies_ready=0
@@ -95,6 +95,7 @@ fi
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$REPO_DIR/bin/qiro"     "$HOME/.local/bin/qiro"
 ln -sfn "$REPO_DIR/bin/qiro-gui" "$HOME/.local/bin/qiro-gui"
+ln -sfn "$REPO_DIR/bin/qiro-update" "$HOME/.local/bin/qiro-update"
 
 # Ensure ~/.local/bin is on PATH
 if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
