@@ -5,7 +5,7 @@
     <linearGradient id="red" x1="20%" y1="0%" x2="80%" y2="100%"><stop stop-color="#f0282e"/><stop offset=".6" stop-color="#c8161d"/><stop offset="1" stop-color="#8a0b10"/></linearGradient>
     <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#222"/><stop offset="1" stop-color="#050505"/></linearGradient>
   </defs>
-  <circle cx="128" cy="128" r="120" fill="#101116" stroke="url(#rim)" stroke-width="6.5"/>
+  <circle cx="128" cy="128" r="120" fill="none" stroke="url(#rim)" stroke-width="6.5"/>
   <circle cx="128" cy="128" r="113" fill="none" stroke="#d91b22" stroke-width="2" opacity=".55"/>
   <g clip-path="url(#badge)" fill="none" stroke="#d8dce4" stroke-width="2" opacity=".48">
     <path d="M128 0v256M0 128h256M36 36l184 184M220 36 36 220"/>
