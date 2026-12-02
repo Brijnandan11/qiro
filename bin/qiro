@@ -27,7 +27,7 @@ API_BASE="https://api.groq.com/openai/v1"
 GROQ_API_KEY="${GROQ_API_KEY:-}"
 STT_MODEL="whisper-large-v3"
 CLEANUP_MODEL="openai/gpt-oss-20b"
-CLEANUP_LEVEL="light"      # none | light | medium | high
+CLEANUP_LEVEL="none"       # none | light | medium | high
 MODE="translate"           # translate (any language -> English) | transcribe
 MIC_SOURCE=""              # empty = system default microphone
 OUTPUT="type"              # type | clipboard | both

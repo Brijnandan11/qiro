@@ -17,9 +17,9 @@ STT_MODEL="whisper-large-v3"
 # Cleanup model on Groq. openai/gpt-oss-20b is fast and on the free tier.
 CLEANUP_MODEL="openai/gpt-oss-20b"
 
-# How hard the cleanup pass edits, mirroring Flow's Auto Cleanup levels:
-# none | light | medium | high
-CLEANUP_LEVEL="light"
+# Optional second-pass rewrite. `none` is fastest; light/medium/high may
+# make another model request when cleanup is needed.
+CLEANUP_LEVEL="none"
 
 # Microphone. Leave empty for the system default.
 # List sources with: pactl list short sources
