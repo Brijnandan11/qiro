@@ -8,7 +8,7 @@ Push-to-talk dictation for Linux/Wayland. Speak in any language, get clean Engli
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Brijnandan11/qiro/main/install.sh)"
 ```
 
-The script installs deps, clones the repo, symlinks the binaries, and prompts you once for your Groq API key.
+The script installs deps, clones the repo, symlinks the binaries, and prompts you once for your Groq API.
 
 ## Setup your API key (if you skipped it)
 
