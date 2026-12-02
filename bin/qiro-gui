@@ -1,27 +1,45 @@
 #!/usr/bin/env bash
-# gtk4-layer-shell must be linked before libwayland, otherwise GTK refuses the
-# layer surface. Preloading it is the documented workaround when the library is
-# linked in the wrong order (as it is on this system).
+# qiro-gui — launcher for the floating dictation widget.
 set -euo pipefail
 
-SELF="$(readlink -f "${BASH_SOURCE[0]}")"
-HERE="$(dirname "$SELF")"
-LIB="${QIRO_LAYER_SHELL_LIB:-}"
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+HERE="$(cd "$(dirname "$SELF")" && pwd)"
+SCRIPT="$HERE/qiro-gui.py"
 
-if [[ -z "$LIB" ]]; then
-  for candidate in \
-      /usr/lib/libgtk4-layer-shell.so.0 \
-      /usr/lib64/libgtk4-layer-shell.so.0 \
-      /usr/local/lib/libgtk4-layer-shell.so.0; do
-    if [[ -r "$candidate" ]]; then
-      LIB="$candidate"
-      break
+die() {
+    printf 'qiro-gui: %s\n' "$*" >&2
+    # A hotkey has no terminal, so also surface the error as a desktop notice.
+    if command -v notify-send >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
+        notify-send -a qiro -i dialog-error "qiro" "$*" >/dev/null 2>&1 || true
     fi
-  done
-fi
+    exit 1
+}
 
+command -v python3 >/dev/null 2>&1 || die "python3 is not installed"
+[[ -f "$SCRIPT" ]] || die "missing $SCRIPT"
+
+# gtk4-layer-shell must be linked before libwayland, otherwise GTK refuses the
+# layer surface. Preloading it is the documented workaround when the library is
+# linked in the wrong order (as it is on some distros). Only preload if found.
+LIB="${QIRO_LAYER_SHELL_LIB:-}"
+if [[ -z "$LIB" ]] && command -v ldconfig >/dev/null 2>&1; then
+    LIB="$(ldconfig -p 2>/dev/null | awk '/libgtk4-layer-shell\.so\.0/ {print $NF; exit}')"
+fi
+if [[ -z "$LIB" ]]; then
+    for candidate in \
+        /usr/lib/libgtk4-layer-shell.so.0 \
+        /usr/lib64/libgtk4-layer-shell.so.0 \
+        /usr/lib/x86_64-linux-gnu/libgtk4-layer-shell.so.0 \
+        /usr/lib/aarch64-linux-gnu/libgtk4-layer-shell.so.0 \
+        /usr/local/lib/libgtk4-layer-shell.so.0; do
+        if [[ -r "$candidate" ]]; then
+            LIB="$candidate"
+            break
+        fi
+    done
+fi
 if [[ -n "$LIB" ]]; then
-  export LD_PRELOAD="$LIB${LD_PRELOAD:+:$LD_PRELOAD}"
+    export LD_PRELOAD="$LIB${LD_PRELOAD:+:$LD_PRELOAD}"
 fi
 
-exec python3 "$HERE/qiro-gui.py" "$@"
+exec python3 "$SCRIPT" "$@"

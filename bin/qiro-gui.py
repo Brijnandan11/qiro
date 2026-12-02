@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Qiro GTK4 layer-shell floating icon widget."""
 
+import atexit
 import json
 import logging
 import math
 import os
+import shutil
+import signal
 import socket
 import subprocess
 import sys
+import time
+import traceback
 from pathlib import Path
 
 import gi
@@ -21,6 +26,22 @@ from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
 SIZE = 52
 DRAG_THRESHOLD = 4
 DRAG_POLL_MS = 25
+VERSION = "1.0.0"
+
+
+def qiro_bin() -> str:
+    """Locate the qiro CLI, preferring the checkout this widget lives in."""
+    override = os.environ.get("QIRO_BIN")
+    if override:
+        return override
+    here = Path(__file__).resolve().parent
+    for candidate in (here / "qiro", here.parent / "bin" / "qiro"):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    found = shutil.which("qiro")
+    if found:
+        return found
+    return str(here / "qiro")
 
 
 def runtime_dir() -> Path:
@@ -38,11 +59,19 @@ STATE_FILE = RT / "gui_state.json"
 LAST_ERROR = RT / "last_error"
 LOG = RT / "gui.log"
 
-logging.basicConfig(
-    filename=str(LOG),
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(message)s",
-)
+LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
+
+
+def setup_logging(foreground: bool = False) -> None:
+    handlers = []
+    try:
+        handlers.append(logging.FileHandler(LOG, mode="a", encoding="utf-8"))
+    except Exception:
+        pass
+    if foreground:
+        handlers.append(logging.StreamHandler())
+    if handlers:
+        logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, handlers=handlers, force=True)
 
 
 class QiroIcon(Gtk.ApplicationWindow):
@@ -94,8 +123,6 @@ class QiroIcon(Gtk.ApplicationWindow):
         .wf-button {
             min-width: 52px;
             min-height: 52px;
-            width: 52px;
-            height: 52px;
             border-radius: 26px;
             background: rgba(20, 22, 28, 0.92);
             border: 1px solid rgba(255,255,255,0.12);
@@ -140,6 +167,26 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.win.set_child(self.button)
         self.win.connect("close-request", self._on_close)
 
+    def _icon_name(self, state: str) -> str | None:
+        """Return the first icon that this theme actually has."""
+        candidates = {
+            "idle": ("audio-input-microphone-symbolic", "microphone-symbolic",
+                     "audio-input-microphone"),
+            "recording": ("media-record-symbolic", "media-record", "record"),
+            "done": ("emblem-ok-symbolic", "object-select-symbolic", "emblem-ok"),
+            "error": ("dialog-warning-symbolic", "dialog-warning", "dialog-error"),
+        }.get(state, ("audio-input-microphone-symbolic",))
+        try:
+            display = Gdk.Display.get_default()
+            theme = Gtk.IconTheme.get_for_display(display) if display else None
+            if theme is not None:
+                for name in candidates:
+                    if theme.has_icon(name):
+                        return name
+        except Exception:
+            pass
+        return None
+
     def _set_icon(self, state: str) -> None:
         for child in list(self.button):
             self.button.remove(child)
@@ -152,20 +199,24 @@ class QiroIcon(Gtk.ApplicationWindow):
             self._spinner = spinner
             self._icon = None
         else:
-            icon = Gtk.Image.new_from_icon_name(
-                {
-                    "idle": "audio-input-microphone-symbolic",
-                    "recording": "media-record-symbolic",
-                    "done": "emblem-ok-symbolic",
-                    "error": "dialog-warning-symbolic",
-                }.get(state, "audio-input-microphone-symbolic")
-            )
-            icon.set_pixel_size(24)
-            icon.add_css_class(f"wf-{state}")
-            icon.set_halign(Gtk.Align.CENTER)
-            icon.set_valign(Gtk.Align.CENTER)
-            self.button.append(icon)
-            self._icon = icon
+            name = self._icon_name(state)
+            if name:
+                icon = Gtk.Image.new_from_icon_name(name)
+                icon.set_pixel_size(24)
+                icon.add_css_class(f"wf-{state}")
+                icon.set_halign(Gtk.Align.CENTER)
+                icon.set_valign(Gtk.Align.CENTER)
+                widget = icon
+            else:
+                # Icon themes can be incomplete; a glyph keeps the button usable.
+                glyph = {"idle": "🎤", "recording": "●", "done": "✓", "error": "!"}.get(state, "🎤")
+                label = Gtk.Label(label=glyph)
+                label.add_css_class(f"wf-{state}")
+                label.set_halign(Gtk.Align.CENTER)
+                label.set_valign(Gtk.Align.CENTER)
+                widget = label
+            self.button.append(widget)
+            self._icon = widget
             self._spinner = None
         self.state = state
         try:
@@ -361,43 +412,58 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.win.present()
         self.visible = True
 
+    def _run_qiro(self, *args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
+        env = dict(os.environ, QIRO_QUIET="1")
+        return subprocess.run(
+            [qiro_bin(), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+        )
+
     def _hide(self) -> None:
         self._stop_drag()
         if self.state == "recording":
-            subprocess.run(
-                [str(Path(__file__).resolve().parent / "qiro"), "cancel"],
-                capture_output=True,
-                text=True,
-            )
+            try:
+                self._run_qiro("cancel", timeout=10)
+            except Exception as exc:
+                logging.warning("cancel failed: %s", exc)
         self._set_icon("idle")
         self.win.set_visible(False)
         self.visible = False
 
     def _start_recording(self) -> None:
         self._set_icon("recording")
-        subprocess.run(
-            [str(Path(__file__).resolve().parent / "qiro"), "start"],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            self._run_qiro("start", timeout=15)
+        except Exception as exc:
+            logging.error("start failed: %s", exc)
+            self._set_icon("error")
+            self._schedule_hide(4000)
 
     def _stop_recording(self) -> None:
+        # Never block the GTK main loop: the spinner must keep animating while
+        # the audio is uploaded and transcribed in the background.
         self._set_icon("working")
-        subprocess.run(
-            [str(Path(__file__).resolve().parent / "qiro"), "stop"],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            subprocess.Popen(
+                [qiro_bin(), "stop"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=dict(os.environ, QIRO_QUIET="1"),
+                start_new_session=True,
+            )
+        except Exception as exc:
+            logging.error("stop failed: %s", exc)
+            self._set_icon("error")
+            self._schedule_hide(4000)
+            return
         self._poll_source = GLib.timeout_add(250, self._poll_status)
 
     def _poll_status(self) -> bool:
         try:
-            out = subprocess.run(
-                [str(Path(__file__).resolve().parent / "qiro"), "status"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-            ).stdout.strip()
+            out = self._run_qiro("status", timeout=2).stdout.strip()
         except Exception:
             return True
         if out == "idle":
@@ -491,55 +557,199 @@ class QiroIcon(Gtk.ApplicationWindow):
         Gtk.Application.get_default().quit()
 
 
-def send_command(cmd: str) -> None:
+def send_command(cmd: str, deadline: float = 2.0) -> bool:
+    """Forward a command to a running daemon.
+
+    The daemon may still be initialising when a second hotkey press arrives
+    (the lock is taken before the socket is bound), so retry briefly.
+    """
+    end = time.monotonic() + deadline
+    last_error = None
+    while True:
+        s = None
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(0.5)
+            s.connect(str(SOCK))
+            s.sendall((cmd + "\n").encode())
+            s.close()
+            return True
+        except Exception as exc:
+            last_error = exc
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.05)
+    logging.error("send_command %s failed: %s", cmd, last_error)
+    return False
+
+
+def daemonize() -> None:
+    """Double-fork so a hotkey or a terminal invocation both return promptly."""
+    if os.environ.get("QIRO_GUI_DAEMONIZED") == "1":
+        return
     try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.connect(str(SOCK))
-        s.sendall((cmd + "\n").encode())
-        s.close()
-    except Exception as exc:
-        logging.error("send_command %s failed: %s", cmd, exc)
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    if os.fork() > 0:
+        os._exit(0)
+    os.setsid()
+    if os.fork() > 0:
+        os._exit(0)
+    os.environ["QIRO_GUI_DAEMONIZED"] = "1"
+    os.umask(0o077)
+    os.chdir("/")
+    try:
+        devnull = os.open(os.devnull, os.O_RDWR)
+        os.dup2(devnull, 0)
+        os.dup2(devnull, 1)
+        logfd = os.open(str(LOG), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        os.dup2(logfd, 2)
+    except Exception:
+        pass
 
 
-def main() -> None:
-    lock_fd = os.open(str(LOCK), os.O_RDWR | os.O_CREAT, 0o644)
+def _cleanup() -> None:
+    try:
+        if SOCK.exists():
+            SOCK.unlink()
+    except Exception:
+        pass
+    try:
+        if PIDFILE.exists():
+            PIDFILE.unlink()
+    except Exception:
+        pass
+
+
+def main() -> int:
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    flags = {a for a in sys.argv[1:] if a.startswith("--")}
+    cmd = args[0] if args else "toggle"
+
+    if cmd in ("version", "-V") or "--version" in flags:
+        print(f"qiro-gui {VERSION}")
+        return 0
+    if cmd in ("-h", "help") or "--help" in flags:
+        print(
+            "usage: qiro-gui [toggle|show|hide|start|stop|cancel|quit|status]\n\n"
+            "  toggle   show the widget, or hide/cancel it       (default)\n"
+            "  show     show the widget\n"
+            "  hide     hide and cancel recording\n"
+            "  start    show the widget and start recording\n"
+            "  stop     stop recording and insert the transcript\n"
+            "  quit     stop the background daemon\n"
+            "  --foreground  stay attached to the terminal\n"
+            "  --version     print the version"
+        )
+        return 0
+
+    foreground = "--foreground" in flags or os.environ.get("QIRO_GUI_FOREGROUND") == "1"
+    setup_logging(foreground=foreground)
+
+    if cmd == "status":
+        try:
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            probe.settimeout(0.5)
+            probe.connect(str(SOCK))
+            probe.close()
+            print("running")
+            return 0
+        except Exception:
+            print("stopped")
+            return 1
+
+    lock_fd = os.open(str(LOCK), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         import fcntl
 
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        is_daemon = True
     except Exception:
-        # Another daemon is running; forward command.
-        cmd = sys.argv[1] if len(sys.argv) > 1 else "toggle"
-        send_command(cmd)
-        return
+        is_daemon = False
 
-    # become daemon
+    if not is_daemon:
+        # Another daemon is running (or starting); forward the command.
+        if not send_command(cmd):
+            logging.error("qiro-gui daemon did not accept %r", cmd)
+            # Nothing to hide/cancel/quit when no widget is running.
+            if cmd in ("hide", "cancel", "stop", "quit"):
+                try:
+                    SOCK.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                return 0
+            return 1
+        return 0
+
+    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        logging.error("no Wayland or X display; cannot show the widget")
+        return 1
+
+    if not foreground:
+        daemonize()
+
+    # Keep the lock description open for the daemon's lifetime.
+    globals()["_LOCK_FD"] = lock_fd
     try:
         PIDFILE.write_text(str(os.getpid()))
+        os.chmod(PIDFILE, 0o600)
     except Exception:
         pass
+    atexit.register(_cleanup)
+
+    logging.info("starting daemon pid=%s cmd=%s", os.getpid(), cmd)
 
     app = Gtk.Application(application_id="org.qiro.icon")
-    state = {"cmd": sys.argv[1] if len(sys.argv) > 1 else "toggle"}
+    state = {"cmd": cmd}
+    window = {"win": None}
 
     def on_activate(a):
         win = QiroIcon(a, state)
         win.set_default_size(SIZE, SIZE)
+        window["win"] = win
         cmd = state["cmd"]
         if cmd == "start":
             GLib.idle_add(lambda: (win._show(), win._start_recording()))
         elif cmd == "show":
             GLib.idle_add(win._show)
-        elif cmd == "hide" or cmd == "cancel":
+        elif cmd in ("hide", "cancel"):
             GLib.idle_add(win._hide)
         elif cmd == "stop":
             GLib.idle_add(lambda: (win._show(), win._stop_recording() if win.state == "recording" else None))
         else:
             GLib.idle_add(win._show)
 
+    def on_signal(*_):
+        logging.info("received signal, quitting")
+        GLib.idle_add(app.quit)
+
+    def on_shutdown(*_args):
+        _cleanup()
+
     app.connect("activate", on_activate)
-    app.run()
+    app.connect("shutdown", on_shutdown)
+    try:
+        signal.signal(signal.SIGTERM, on_signal)
+        signal.signal(signal.SIGINT, on_signal)
+    except Exception:
+        pass
+
+    try:
+        app.run()
+    except Exception:
+        logging.exception("fatal error in the qiro widget")
+        return 1
+    finally:
+        _cleanup()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
