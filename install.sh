@@ -198,6 +198,21 @@ step "Installing universal Wayland widget..."
 chmod +x "$REPO_DIR/bin/qiro-gui.py"
 ok "Universal widget installed"
 
+# Keep the GTK widget daemon warm after login so the first hotkey press only
+# sends a local socket command instead of paying GTK/compositor startup cost.
+AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+mkdir -p "$AUTOSTART_DIR"
+cat > "$AUTOSTART_DIR/qiro-widget.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=qiro Widget
+Comment=Keep the qiro shortcut ready
+Exec="$BIN_DIR/qiro-gui" hide
+Terminal=false
+X-GNOME-Autostart-enabled=true
+EOF
+ok "Widget will start hidden at login for instant shortcut response"
+
 # ═══════════════════════════════════════════════════════════════════════════
 # 7. SET UP GLOBAL SHORTCUTS (per DE/WM)
 # ═══════════════════════════════════════════════════════════════════════════
