@@ -209,8 +209,8 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._spinner = self._icon = None
         self._pressed = self._dragging = False
         self._press_x = self._press_y = 0.0
-        self._grab_cursor = (0.0, 0.0)
-        self._last_pointer = None
+        self._drag_start_margin_x = 0
+        self._drag_start_margin_y = 0
         self.monitor_name = None
         self.monitor_x = self.monitor_y = 0
         self.monitor_width = 1920
@@ -268,9 +268,11 @@ class QiroIcon(Gtk.ApplicationWindow):
                 g.connect("pressed", handler)
             self.button.add_controller(g)
 
-        motion = Gtk.EventControllerMotion()
-        motion.connect("motion", self._on_pointer_motion)
-        self.button.add_controller(motion)
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", self._on_drag_begin)
+        drag.connect("drag-update", self._on_drag_update)
+        drag.connect("drag-end", self._on_drag_end)
+        self.button.add_controller(drag)
 
         self._set_icon("idle")
         self.set_child(self.button)
@@ -311,11 +313,8 @@ class QiroIcon(Gtk.ApplicationWindow):
         if self.state == "working": return
         self._pressed = True; self._dragging = False
         self._press_x, self._press_y = x, y
-        self._grab_cursor = (x, y)
-        self._last_pointer = (x, y)
 
     def _on_primary_released(self, g, n, x, y):
-        self._stop_drag()
         if not self._pressed: return
         self._pressed = False
         if self._dragging: self._dragging = False; return
@@ -325,15 +324,20 @@ class QiroIcon(Gtk.ApplicationWindow):
     def _stop_drag(self):
         self._pressed = False
 
-    def _on_pointer_motion(self, controller, x, y):
-        if not self._pressed: return
-        self._last_pointer = (x, y)
-        if not self._dragging:
-            dx, dy = x - self._grab_cursor[0], y - self._grab_cursor[1]
-            if (dx*dx + dy*dy)**0.5 >= DRAG_THRESHOLD: self._dragging = True
+    def _on_drag_begin(self, gesture, start_x, start_y):
+        self._drag_start_margin_x = self.margin_x
+        self._drag_start_margin_y = self.margin_y
+
+    def _on_drag_update(self, gesture, offset_x, offset_y):
+        if math.hypot(offset_x, offset_y) < DRAG_THRESHOLD: return
+        self._dragging = True
+        self._move_icon(self.monitor_x + self.reserved_left + self._drag_start_margin_x + offset_x,
+                        self.monitor_y + self.reserved_top + self._drag_start_margin_y + offset_y)
+
+    def _on_drag_end(self, gesture, offset_x, offset_y):
         if self._dragging:
-            self._move_icon(self.monitor_x + self.reserved_left + self.margin_x + x - self._press_x,
-                            self.monitor_y + self.reserved_top + self.margin_y + y - self._press_y)
+            self._pressed = False
+            self._dragging = False
 
     def _move_icon(self, dx, dy):
         min_x = self.monitor_x + self.reserved_left
