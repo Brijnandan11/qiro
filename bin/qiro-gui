@@ -84,7 +84,9 @@ fi
 # linked in the wrong order (as it is on some distros). Only preload if found.
 LIB="${QIRO_LAYER_SHELL_LIB:-}"
 if [[ -z "$LIB" ]] && command -v ldconfig >/dev/null 2>&1; then
-    LIB="$(ldconfig -p 2>/dev/null | awk '/libgtk4-layer-shell\.so\.0/ {print $NF; exit}')"
+    # Read the full ldconfig output: exiting awk early can SIGPIPE ldconfig,
+    # and this launcher uses pipefail.
+    LIB="$(ldconfig -p 2>/dev/null | awk '/libgtk4-layer-shell\.so\.0/ && !found {lib=$NF; found=1} END {if (found) print lib}')"
 fi
 if [[ -z "$LIB" ]]; then
     for candidate in \
