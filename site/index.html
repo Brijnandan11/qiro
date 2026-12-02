@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>qiro — push-to-talk dictation for Linux</title>
+<meta name="description" content="qiro turns your voice into clean English text in whatever window has focus. Push-to-talk for Linux and Wayland, powered by Groq. Nothing runs locally but a recorder and curl.">
+<meta name="theme-color" content="#070606">
+<link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+
+<nav class="nav" aria-label="Main">
+  <button class="menu" type="button" popovertarget="navlinks" aria-label="Menu"><span></span><span></span><span></span></button>
+  <a class="brand" href="#top"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="7" fill="none" stroke="currentColor" stroke-opacity=".3"/><path d="M12 6.6v10.8M8.6 9.2v5.6M15.4 9.2v5.6M5.2 11v2M18.8 11v2" stroke="url(#qg)" stroke-width="1.7" stroke-linecap="round"/><defs><linearGradient id="qg" x1="3" y1="6" x2="21" y2="18" gradientUnits="userSpaceOnUse"><stop stop-color="#7fe3f5"/><stop offset=".5" stop-color="#b49cff"/><stop offset="1" stop-color="#ff9fd8"/></linearGradient></defs></svg>qiro<span class="cur" aria-hidden="true"></span></a>
+  <div class="links" id="navlinks" popover>
+    <a class="l" href="#how">How it works</a>
+    <a class="l" href="#history">History</a>
+    <a class="l" href="#widget">Widget</a>
+    <a class="l" href="#benchmark">Footprint</a>
+    <a class="l" href="#install">Install</a>
+    <a class="l gh" href="https://github.com/Brijnandan11/qiro">GitHub</a>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <canvas id="hero-canvas" aria-hidden="true"></canvas>
+  <div class="intro">
+    <div class="kicker">qiro <span class="holo">1.0</span> · Wayland native · <a href="#widget">now with a floating mic →</a></div>
+    <h1 class="decode">Speak.<br><em>It's already typed.</em></h1>
+    <p>Push-to-talk dictation for Linux. Say it in your language and qiro returns clean English, typed into the window you are already in. Nothing runs locally but a recorder and <code>curl</code>.</p>
+    <div class="cta">
+      <a class="pill" href="#install">Install in one line</a>
+      <a class="textlink" href="#benchmark">Explore ↓</a>
+      <a class="textlink" href="https://github.com/Brijnandan11/qiro">Star on <span class="holo">GitHub</span> →</a>
+    </div>
+  </div>
+  <button id="motion" type="button" aria-pressed="false"><i>❚❚</i><span>Pause motion</span></button>
+</header>
+
+<section id="benchmark" class="sec"><div class="wrap"><div class="in">
+  <div class="sh"><span class="no holo">01</span>Footprint</div>
+  <div>
+    <h2 class="decode">One shortcut.<br><em>Almost nothing behind it.</em></h2>
+    <p class="lead">A stock local dictation setup needs a model, a service and a build step. qiro needs a Groq key. The whole project is <span class="holo">1,823 lines</span>: four scripts and one GTK widget.</p>
+    <div class="chart" id="chart">
+      <div class="m" data-v="100,8" data-l="12 steps,1"><div class="ml"><b>-92%</b><span>setup steps</span></div><div>
+        <div class="bar b0" style="--w:100%"><s></s><em>12 steps</em></div><div class="bar b2" style="--w:8%"><s></s><em>1</em></div></div></div>
+      <div class="m" data-v="100,56" data-l="9,5"><div class="ml"><b>-44%</b><span>programs to install</span></div><div>
+        <div class="bar b0" style="--w:100%"><s></s><em>9</em></div><div class="bar b2" style="--w:56%"><s></s><em>5</em></div></div></div>
+      <div class="m" data-v="100,0" data-l="3.1 GB,0"><div class="ml"><b>-100%</b><span>model on disk</span></div><div>
+        <div class="bar b0" style="--w:100%"><s></s><em>3.1 GB</em></div><div class="bar b2" style="--w:0%"><s></s><em>0</em></div></div></div>
+      <div class="m" data-v="100,1" data-l="2.4 GB,25 MB"><div class="ml"><b>-99%</b><span>idle memory</span></div><div>
+        <div class="bar b0" style="--w:100%"><s></s><em>2.4 GB</em></div><div class="bar b2" style="--w:1%"><s></s><em>25 MB</em></div></div></div>
+      <div class="legend"><span><i style="color:#4d463d">{…}</i>local Whisper stack</span><span><i class="holo">{…}</i>qiro</span></div>
+    </div>
+    <p class="fine">Local-stack figures are typical for whisper.cpp large-v3 behind a Python wrapper and a hotkey daemon, not a benchmark of every setup. qiro's own figures come from this repository.<br>
+      Whisper handles 99 languages. The widget is Python + GTK4; the CLI is bash.</p>
+  </div>
+</div></div></section>
+
+<section id="privacy" class="sec"><div class="wrap"><div class="in">
+  <div class="sh"><span class="no holo">02</span>Privacy</div>
+  <div>
+    <p class="ay">and yet</p>
+    <canvas id="zero-canvas" aria-hidden="true"></canvas>
+    <div class="what">
+      <div><b class="holo">0 bytes</b> of your voice stay on disk.
+        <span>The clip is deleted the moment it has been transcribed, before cleanup even runs. History keeps text only: the raw transcript and the cleaned result.</span></div>
+      <div class="base">A local stack keeps<b>every clip</b></div>
+    </div>
+  </div>
+</div></div></section>
+
+<section id="before" class="sec"><div class="wrap"><div class="in">
+  <div class="sh"><span class="no holo">03</span>Before / after</div>
+  <div>
+    <h2 class="decode">You said it twice.<br><em>It types it once.</em></h2>
+    <p class="lead">Fillers, stutters and spoken corrections are resolved before the text reaches your window. This is the cleanup pass's own example.</p>
+    <div class="count"><b id="cl-n">19</b><span id="cl-l">words said</span><button class="replay" id="cl-replay" type="button">↻ replay</button></div>
+    <canvas id="collapse-canvas" aria-hidden="true"></canvas>
+    <p class="sr">Spoken: "users can user can user can just get an idea and tell them tell them how to improve it." Typed: "Users can get an idea and tell them how to improve it."</p>
+    <p class="lead">The cleanup prompt preserves every unique fact, name and number. Clean speech skips the second API call entirely.</p>
+  </div>
+</div></div></section>
+
+<section id="how" class="sec"><div class="wrap"><div class="in">
+  <div class="sh"><span class="no holo">04</span>How it works</div>
+  <div>
+    <h2 class="decode">Stop at the first thing<br><em>the platform already does.</em></h2>
+    <p class="lead">qiro reads the room before it reaches for a dependency. Pick a take:</p>
+    <div class="switch ex" role="tablist" aria-label="Dictation modes">
+      <button role="tab" aria-selected="false" data-ex="translate">Any language → English</button>
+      <button role="tab" aria-selected="false" data-ex="transcribe">Keep the source language</button>
+      <button role="tab" aria-selected="false" data-ex="cleanup">Filler and corrections</button>
+      <button role="tab" aria-selected="false" data-ex="cancel">Change your mind</button>
+    </div>
+    <ol class="list ladder">
+      <li><span class="i">01</span><span class="q">Is it already on your machine?</span><span class="a">pw-record</span></li>
+      <li><span class="i">02</span><span class="q">Does the platform have it?</span><span class="a">wtype / ydotool</span></li>
+      <li><span class="i">03</span><span class="q">Does Groq have it?</span><span class="a">Whisper large-v3</span></li>
+      <li><span class="i">04</span><span class="q">Does it need cleanup?</span><span class="a">only if it detects filler</span></li>
+      <li><span class="i">05</span><span class="q">Can it be one call?</span><span class="a">curl + jq</span></li>
+      <li><span class="i">06</span><span class="q">Type it where the cursor is.</span><span class="a">wtype -- "$text"</span></li>
+      <li><span class="i">07</span><span class="q">Then delete the audio.</span><span class="a">rm -f "$wav"</span></li>
+    </ol>
+    <p class="sr" id="ladder-say" aria-live="polite"></p>
+  </div>
+</div></div></section>
+
+<section id="history" class="sec"><div class="wrap"><div class="in">
+  <div class="sh"><span class="no holo">05</span>History</div>
+  <div>
+    <h2 class="decode">Every take, written down.<br><em>Raw and cleaned.</em></h2>
+    <p class="lead">Each dictation is appended to <code>~/qiro/history/YYYY-MM.log</code> with both versions. You can see exactly what the model heard and what it typed. The audio never makes it there.</p>
+    <div class="switch rvt" role="tablist" aria-label="Log view">
+      <button role="tab" aria-selected="true" data-k="take">Latest take</button>
+      <button role="tab" aria-selected="false" data-k="config">Your config</button>
+    </div>
+    <div class="rv" id="rv">
+      <div class="rv-code" aria-hidden="true"><div class="sc"></div></div>
+      <div class="rv-out">
+        <div class="rv-cmd"><span class="p">› </span><span class="c"></span></div>
+        <p class="rv-sum"></p>
+        <ol class="rv-list"></ol>
+        <div class="rv-det" aria-live="polite"></div>
+        <p class="rv-end"></p>
+      </div>
+    </div>
+    <div class="rv-stats">
+      <div><b class="holo">0 B</b><span>of audio kept after typing</span><i>History is text only</i></div>
+      <div><b class="holo">100%</b><span>of takes logged, raw and cleaned</span><i>One file per month</i></div>
+    </div>
+  </div>
+</div></div></section>
+
+<section id="widget" class="sec"><div class="wrap"><div class="in">
+  <div class="sh"><span class="no holo">06</span>Widget</div>
+  <div>
+    <h2 class="decode">A mic above every window.<br><em>Not a window of its own.</em></h2>
+    <p class="lead">Super+Alt+W floats the mic over your work. Left-click to speak, left-click again to stop; the text lands where the cursor is. It never takes focus and never opens a panel. Right-click or Super+Alt+X throws the take away.</p>
+    <figure class="shot shot-widget">
+      <div class="desk" id="wd">
+        <div class="win">
+          <div class="win-bar"><i></i><i></i><i></i><span>notes.md</span></div>
+          <div class="win-body">
+            <p class="win-h">Tuesday</p>
+            <p class="win-p" id="wd-text"><span class="ghost">Click the mic and speak.</span></p>
+          </div>
+        </div>
+        <div class="wf" id="wf" data-state="idle">
+          <div class="wf-dot" aria-hidden="true"></div>
+          <div class="wf-mic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7"/></svg>
+          </div>
+          <div class="wf-body">
+            <span class="wf-state" id="wf-state">idle</span>
+            <span class="wf-sub" id="wf-sub">Super + Alt + W</span>
+          </div>
+          <div class="wf-wave" id="wf-wave" aria-hidden="true"></div>
+          <span class="wf-tip">right-click cancels</span>
+        </div>
+      </div>
+      <figcaption>floating above the focused window · GTK4 layer shell</figcaption>
+    </figure>
+    <p class="fine">The widget is a launcher for the same CLI: <code>qiro-gui show</code>, <code>qiro-gui hide</code>, <code>qiro-gui status</code>.<br>
+      It stays on screen between dictations, and survives the app you are typing into.</p>
+  </div>
+</div></div></section>
+
+<section id="new" class="sec"><div class="wrap"><div class="in">
+  <div class="sh"><span class="no holo">07</span>Small on purpose</div>
+  <div>
+    <h2 class="decode">Not a platform.<br><em>A shortcut.</em></h2>
+    <div class="new">
+      <div><code class="holo">MODE="translate"</code><h3>Any language in. English out.</h3><p>Whisper large-v3 translates as it transcribes. Set <code>MODE="transcribe"</code> to keep the language you spoke.</p></div>
+      <div><code class="holo">if ! needs_cleanup "$raw"</code><h3>Cleanup only when it's needed.</h3><p>Fillers, stutters and spoken corrections trigger a second pass with <code>gpt-oss-20b</code>. Clean speech skips it.</p></div>
+      <div><code class="holo">rm -f "$wav"</code><h3>The audio never stays.</h3><p>The clip is removed before cleanup. What survives is the text in your history, not your voice on disk.</p></div>
+      <div><code class="holo">wtype -- "$text"</code><h3>Types where the cursor is.</h3><p>wtype on Wayland, ydotool where the compositor ignores the keymap, clipboard when neither can type.</p></div>
+    </div>
+  </div>
+</div></div></section>
+
+<section id="install" class="sec"><div class="wrap"><div class="in">
+  <div class="sh"><span class="no holo">08</span>Install</div>
+  <div>
+    <h2 class="decode">One line.<br><em>Then it's a habit.</em></h2>
+    <div class="switch tabs" role="tablist" aria-label="Install method">
+      <button role="tab" aria-selected="true" data-t="one">One line</button>
+      <button role="tab" aria-selected="false" data-t="cli">CLI</button>
+      <button role="tab" aria-selected="false" data-t="widget">Widget</button>
+      <button role="tab" aria-selected="false" data-t="update">Update</button>
+    </div>
+    <div class="cmd" data-p="one"><pre><span class="p">$ </span>bash -c "$(curl -fsSL https://raw.githubusercontent.com/Brijnandan11/qiro/main/install.sh)"</pre><button class="copy" type="button">copy</button></div>
+    <div class="cmd" data-p="cli" hidden><pre><span class="p">$ </span>qiro setup gsk_YOUR_GROQ_KEY
+<span class="p">$ </span>qiro</pre><button class="copy" type="button">copy</button></div>
+    <div class="cmd" data-p="widget" hidden><pre><span class="p">$ </span>qiro-gui show
+<span class="p">$ </span>qiro-gui status</pre><button class="copy" type="button">copy</button></div>
+    <div class="cmd" data-p="update" hidden><pre><span class="p">$ </span>qiro-update</pre><button class="copy" type="button">copy</button></div>
+    <p class="fine">Needs PipeWire, <code>curl</code>, <code>jq</code> and <code>wtype</code> or <code>ydotool</code>. The widget adds Python GTK4 and <code>gtk4-layer-shell</code>.<br>
+      The installer clones the repo, links the binaries and asks for your Groq key once. <a href="https://github.com/Brijnandan11/qiro">README and source</a>.</p>
+    <dl class="cmds">
+      <dt>Super+Alt+W</dt><dd>float the mic; press again to start or stop</dd>
+      <dt>Super+Alt+X</dt><dd>cancel the take and hide the mic</dd>
+      <dt>qiro</dt><dd>toggle recording without the widget</dd>
+      <dt>qiro setup</dt><dd>save your Groq key</dd>
+      <dt>qiro status</dt><dd>recording or idle</dd>
+      <dt>qiro-gui status</dt><dd>the widget's own state</dd>
+      <dt>qiro-update</dt><dd>pull the latest commit and restart</dd>
+      <dt>MODE=transcribe</dt><dd>keep the language you spoke</dd>
+    </dl>
+  </div>
+</div></div></section>
+
+<footer>
+  <div class="wrap">
+    <div class="mark" aria-hidden="true">qiro<span class="cur"></span></div>
+    <p class="q">Say it once. It's already typed.</p>
+    <div class="links">
+      <a href="https://github.com/Brijnandan11/qiro">GitHub</a>
+      <a href="https://github.com/Brijnandan11/qiro#readme">README</a>
+      <a href="https://console.groq.com/keys">Groq keys</a>
+      <a href="#install">Install</a>
+      <span>MIT licensed</span>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/site.js"></script>
+</body>
+</html>
