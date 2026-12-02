@@ -27,7 +27,7 @@ API_BASE="https://api.groq.com/openai/v1"
 GROQ_API_KEY="${GROQ_API_KEY:-}"
 STT_MODEL="whisper-large-v3"
 CLEANUP_MODEL="openai/gpt-oss-20b"
-CLEANUP_LEVEL="none"       # none | light | medium | high
+CLEANUP_LEVEL="light"      # none | light | medium | high
 MODE="translate"           # translate (any language -> English) | transcribe
 MIC_SOURCE=""              # empty = system default microphone
 OUTPUT="type"              # type | clipboard | both
@@ -275,7 +275,7 @@ needs_cleanup() {
   local t="$1"
   # Fillers, correction cues, or a comma-wrapped "like".
   printf '%s' "$t" | grep -Eiq \
-    '(^|[^[:alnum:]_])(um|uh|erm|hmm|ah|you know|i mean|sort of|kind of)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(no,?[[:space:]]+no|actually|rather|sorry|wait|correction|scratch that|let me rephrase|instead)([^[:alnum:]_]|$)|,[[:space:]]*like[[:space:]]*,' && return 0
+    '(^|[^[:alnum:]_])(um|uh|erm|hmm|ah|you know|i mean|sort of|kind of)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(no,?[[:space:]]+no|actually|rather|sorry|wait|correction|scratch that|let me rephrase|instead)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])no[,!?]?[[:space:]]+(i|you|he|she|it|we|they|this|that)([^[:alnum:]_]|$)|,[[:space:]]*like[[:space:]]*,' && return 0
   # A stuttered whole word ("the the"). Kept separate: a back-reference inside
   # the alternation above is rejected by GNU grep.
   printf '%s' "$t" | grep -Eiq '(^|[^[:alnum:]_])([[:alnum:]]+)[[:space:]]+\2([^[:alnum:]_]|$)' && return 0
@@ -300,7 +300,7 @@ clean_text() {
         messages: [
           { role: "system",
             content: ("You turn dictated speech into text ready to paste. " + $sys +
-                      " Apply spoken self-corrections, i.e. when the speaker says \"actually\" or restates something, keep only the final intended version. Fix punctuation and capitalisation. Preserve names, numbers, code, and commands exactly. Never omit a clause, detail, or instruction; the only words you may remove are filler words and speech the speaker explicitly retracted or corrected. For example, \"We need 10 persons for the job. No no no, we need 12 persons.\" becomes \"We need 12 persons for the job.\" — the correction changes 10 to 12, not the rest of the sentence. Output only the resulting text, with no preamble, quotes, or explanation. If the input is already clean, return it unchanged.") },
+                      " Apply spoken self-corrections, i.e. when the speaker says \"actually\" or restates something, keep only the final intended version. Fix punctuation and capitalisation. Preserve names, numbers, code, and commands exactly. Never omit a clause, detail, or instruction; the only words you may remove are filler words and speech the speaker explicitly retracted or corrected. For example, \"We need 10 persons for the job. No no no, we need 12 persons.\" becomes \"We need 12 persons for the job.\" Also, \"Nilesh is a child, no, he is old.\" becomes \"Nilesh is old.\" — keep the corrected fact and preserve the subject. Output only the resulting text, with no preamble, quotes, or explanation. If the input is already clean, return it unchanged.") },
           { role: "user", content: $user }
         ]
       }')"
