@@ -21,7 +21,6 @@ from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
 
 SIZE = 52
 DRAG_THRESHOLD = 4
-DRAG_POLL_MS = 25
 
 
 def runtime_dir() -> Path:
@@ -61,7 +60,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._press_x = 0.0
         self._press_y = 0.0
         self._grab_cursor = (0.0, 0.0)
-        self._drag_timer = 0
+        self._last_pointer = None
         
         # Monitor info - will be auto-detected
         self.monitor_name = None
@@ -136,6 +135,10 @@ class QiroIcon(Gtk.ApplicationWindow):
         primary.connect("released", self._on_primary_released)
         self.button.add_controller(primary)
 
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", self._on_pointer_motion)
+        self.button.add_controller(motion)
+
         secondary = Gtk.GestureClick(button=3)
         secondary.connect("pressed", self._on_secondary_pressed)
         self.button.add_controller(secondary)
@@ -185,19 +188,8 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._dragging = False
         self._press_x = x
         self._press_y = y
-        cursor = self._cursor_pos()
-        if cursor is None:
-            cursor = (
-                self.monitor_x + self.reserved_left + self.margin_x + x,
-                self.monitor_y + self.reserved_top + self.margin_y + y,
-            )
-        self._grab_cursor = cursor
-        if self._drag_timer:
-            try:
-                GLib.source_remove(self._drag_timer)
-            except Exception:
-                pass
-        self._drag_timer = GLib.timeout_add(DRAG_POLL_MS, self._poll_drag)
+        self._grab_cursor = (x, y)
+        self._last_pointer = (x, y)
 
     def _on_primary_released(self, gesture, n_press, x, y) -> None:
         self._stop_drag()
@@ -212,29 +204,22 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._click_action()
 
     def _stop_drag(self) -> None:
-        if self._drag_timer:
-            try:
-                GLib.source_remove(self._drag_timer)
-            except Exception:
-                pass
-            self._drag_timer = 0
         self._pressed = False
 
-    def _poll_drag(self) -> bool:
+    def _on_pointer_motion(self, controller, x: float, y: float) -> None:
         if not self._pressed:
-            self._drag_timer = 0
-            return False
-        cursor = self._cursor_pos()
-        if cursor is None:
-            return True
+            return
+        self._last_pointer = (x, y)
         if not self._dragging:
-            dx = cursor[0] - self._grab_cursor[0]
-            dy = cursor[1] - self._grab_cursor[1]
+            dx = x - self._grab_cursor[0]
+            dy = y - self._grab_cursor[1]
             if (dx * dx + dy * dy) ** 0.5 >= DRAG_THRESHOLD:
                 self._dragging = True
         if self._dragging:
-            self._move_icon(cursor[0] - self._press_x, cursor[1] - self._press_y)
-        return True
+            self._move_icon(
+                self.monitor_x + self.reserved_left + self.margin_x + x - self._press_x,
+                self.monitor_y + self.reserved_top + self.margin_y + y - self._press_y,
+            )
 
     def _move_icon(self, desired_x: float, desired_y: float) -> None:
         min_x = self.monitor_x + self.reserved_left
@@ -545,23 +530,49 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.visible = False
 
     def _start_recording(self) -> None:
-        self._set_icon("recording")
-        subprocess.run(
+        # Starting pw-record should be quick, but verify its actual state before
+        # advertising that recording began. The CLI persists startup failures.
+        LAST_ERROR.unlink(missing_ok=True)
+        result = subprocess.run(
             [str(Path(__file__).resolve().parent / "qiro"), "start"],
             capture_output=True,
             text=True,
+            timeout=5,
+            env={**os.environ, "QIRO_QUIET": "1"},
         )
+        try:
+            status = subprocess.run(
+                [str(Path(__file__).resolve().parent / "qiro"), "status"],
+                capture_output=True, text=True, timeout=2,
+            ).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            status = ""
+        if result.returncode == 0 and status == "recording":
+            self._set_icon("recording")
+            return
+        detail = LAST_ERROR.read_text().strip() if LAST_ERROR.exists() else "Could not start the microphone recorder"
+        logging.error("recording start failed: %s", detail)
+        self._set_icon("error")
+        self._schedule_hide(4000)
 
     def _stop_recording(self) -> None:
         self._set_icon("working")
-        subprocess.run(
+        # Transcription can take over a minute. Keep it off GTK's main loop so
+        # click handling, socket commands and status polling continue working.
+        self._stop_process = subprocess.Popen(
             [str(Path(__file__).resolve().parent / "qiro"), "stop"],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, "QIRO_QUIET": "1"},
         )
         self._poll_source = GLib.timeout_add(250, self._poll_status)
 
     def _poll_status(self) -> bool:
+        process = getattr(self, "_stop_process", None)
+        if process is not None and process.poll() is None:
+            return True
+        if process is not None:
+            self._stop_process = None
         try:
             out = subprocess.run(
                 [str(Path(__file__).resolve().parent / "qiro"), "status"],

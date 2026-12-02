@@ -182,7 +182,6 @@ from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
 
 SIZE = 52
 DRAG_THRESHOLD = 4
-DRAG_POLL_MS = 25
 
 def runtime_dir() -> Path:
     base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
@@ -211,7 +210,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._pressed = self._dragging = False
         self._press_x = self._press_y = 0.0
         self._grab_cursor = (0.0, 0.0)
-        self._drag_timer = 0
+        self._last_pointer = None
         self.monitor_name = None
         self.monitor_x = self.monitor_y = 0
         self.monitor_width = 1920
@@ -269,6 +268,10 @@ class QiroIcon(Gtk.ApplicationWindow):
                 g.connect("pressed", handler)
             self.button.add_controller(g)
 
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", self._on_pointer_motion)
+        self.button.add_controller(motion)
+
         self._set_icon("idle")
         self.set_child(self.button)
         self.connect("close-request", lambda *a: True)
@@ -308,14 +311,8 @@ class QiroIcon(Gtk.ApplicationWindow):
         if self.state == "working": return
         self._pressed = True; self._dragging = False
         self._press_x, self._press_y = x, y
-        c = self._cursor_pos()
-        if c is None: c = (self.monitor_x + self.reserved_left + self.margin_x + x,
-                            self.monitor_y + self.reserved_top + self.margin_y + y)
-        self._grab_cursor = c
-        if self._drag_timer:
-            try: GLib.source_remove(self._drag_timer)
-            except: pass
-        self._drag_timer = GLib.timeout_add(DRAG_POLL_MS, self._poll_drag)
+        self._grab_cursor = (x, y)
+        self._last_pointer = (x, y)
 
     def _on_primary_released(self, g, n, x, y):
         self._stop_drag()
@@ -326,21 +323,17 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._click_action()
 
     def _stop_drag(self):
-        if self._drag_timer:
-            try: GLib.source_remove(self._drag_timer)
-            except: pass
-            self._drag_timer = 0
         self._pressed = False
 
-    def _poll_drag(self):
-        if not self._pressed: self._drag_timer = 0; return False
-        c = self._cursor_pos()
-        if c is None: return True
+    def _on_pointer_motion(self, controller, x, y):
+        if not self._pressed: return
+        self._last_pointer = (x, y)
         if not self._dragging:
-            dx, dy = c[0] - self._grab_cursor[0], c[1] - self._grab_cursor[1]
+            dx, dy = x - self._grab_cursor[0], y - self._grab_cursor[1]
             if (dx*dx + dy*dy)**0.5 >= DRAG_THRESHOLD: self._dragging = True
-        if self._dragging: self._move_icon(c[0] - self._press_x, c[1] - self._press_y)
-        return True
+        if self._dragging:
+            self._move_icon(self.monitor_x + self.reserved_left + self.margin_x + x - self._press_x,
+                            self.monitor_y + self.reserved_top + self.margin_y + y - self._press_y)
 
     def _move_icon(self, dx, dy):
         min_x = self.monitor_x + self.reserved_left
