@@ -198,11 +198,37 @@ step "Installing universal Wayland widget..."
 chmod +x "$REPO_DIR/bin/qiro-gui.py"
 ok "Universal widget installed"
 
-# Keep the GTK widget daemon warm after login so the first hotkey press only
-# sends a local socket command instead of paying GTK/compositor startup cost.
-AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
-mkdir -p "$AUTOSTART_DIR"
-cat > "$AUTOSTART_DIR/qiro-widget.desktop" <<EOF
+# Keep the GTK widget daemon warm after login so shortcuts only send a local
+# socket command. Use the user service manager when available, else XDG startup.
+WIDGET_SERVICE_READY=0
+if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+    USER_SERVICE_DIR="$HOME/.config/systemd/user"
+    mkdir -p "$USER_SERVICE_DIR"
+    cat > "$USER_SERVICE_DIR/qiro-widget.service" <<'EOF'
+[Unit]
+Description=qiro floating widget daemon
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/qiro-gui hide
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=default.target
+EOF
+    systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_RUNTIME_DIR HYPRLAND_INSTANCE_SIGNATURE 2>/dev/null || true
+    systemctl --user daemon-reload
+    if systemctl --user enable --now qiro-widget.service >/dev/null 2>&1; then
+        WIDGET_SERVICE_READY=1
+        ok "Widget service enabled for instant shortcut response"
+    fi
+fi
+if (( ! WIDGET_SERVICE_READY )); then
+    AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+    mkdir -p "$AUTOSTART_DIR"
+    cat > "$AUTOSTART_DIR/qiro-widget.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=qiro Widget
@@ -211,7 +237,8 @@ Exec="$BIN_DIR/qiro-gui" hide
 Terminal=false
 X-GNOME-Autostart-enabled=true
 EOF
-ok "Widget will start hidden at login for instant shortcut response"
+    ok "Widget will start hidden at login for instant shortcut response"
+fi
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 7. SET UP GLOBAL SHORTCUTS (per DE/WM)
