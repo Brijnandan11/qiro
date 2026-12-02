@@ -325,20 +325,38 @@ clean_text() {
         ]
       }')"
 
-  resp="$(curl -sS --connect-timeout 5 --max-time 15 "$API_BASE/chat/completions" \
-      -H "Authorization: Bearer $GROQ_API_KEY" \
-      -H "Content-Type: application/json" \
-      -d "$payload" 2>/dev/null)"
-
-  local out
-  out="$(printf '%s' "$resp" | jq -r '.choices[0].message.content // empty' 2>/dev/null)"
+  local out="" http_code curl_error="" attempts=0
+  while (( attempts < 2 )); do
+    if resp="$(curl -sS --connect-timeout 5 --max-time 15 -w $'\n%{http_code}' "$API_BASE/chat/completions" \
+        -H "Authorization: Bearer $GROQ_API_KEY" \
+        -H "Content-Type: application/json" \
+        -d "$payload" 2>/dev/null)"; then
+      http_code="${resp##*$'\n'}"
+      resp="${resp%$'\n'*}"
+      if [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+        out="$(printf '%s' "$resp" | jq -r '.choices[0].message.content // empty' 2>/dev/null)"
+        [[ -n "$out" ]] && break
+      else
+        curl_error="$(printf '%s' "$resp" | jq -r '.error.message // .message // empty' 2>/dev/null)"
+      fi
+    else
+      curl_error="${resp//$GROQ_API_KEY/[redacted]}"
+    fi
+    curl_error="${curl_error//$GROQ_API_KEY/[redacted]}"
+    ((attempts += 1))
+    if (( attempts < 2 )); then sleep 1; fi
+  done
 
   if [[ -z "$out" ]]; then
-    say "cleanup unavailable, removing obvious vocalized fillers only"
+    say "cleanup unavailable${curl_error:+ ($curl_error)}; applying local cleanup"
     # Conservative local fallback; keep context-dependent words like "like"
     # unless the cleanup model can distinguish filler from literal meaning.
     printf '%s' "$raw" | sed -E \
       -e 's/\b([Uu]m|[Uu]h|[Ee]rm|[Hh]mm|[Aa]h)\b[,.!?;:]?[[:space:]]*//g' \
+      -e "s/\\b([Ss]he|[Hh]e|[Ii]t) don.t\\b/\\1 does not/g" \
+      -e 's/\b([Ss]he|[Hh]e|[Ii]t) do not\b/\1 does not/g' \
+      -e 's/\b([Tt]hey|[Ww]e|[Yy]ou) doesn.t\b/\1 do not/g' \
+      -e 's/\b([Tt]hey|[Ww]e|[Yy]ou) does not\b/\1 do not/g' \
       -e 's/[[:space:]]{2,}/ /g' \
       -e 's/[[:space:]]+([,.!?;:])/\1/g' \
       -e 's/^[[:space:],;:]*//' \
