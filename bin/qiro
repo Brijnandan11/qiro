@@ -218,13 +218,21 @@ transcribe() {
   fi
   model="$STT_MODEL"
 
-  local resp
-  resp="$(curl -sS --connect-timeout 5 --max-time 60 "$endpoint" \
+  local resp http_code api_message
+  resp="$(curl -sS --connect-timeout 5 --max-time 60 -w $'\n%{http_code}' "$endpoint" \
       -H "Authorization: Bearer $GROQ_API_KEY" \
       -F "file=@$wav" \
       -F "model=$model" \
       -F "response_format=json" \
       -F "temperature=0" 2>&1)" || fail "network error contacting Groq"
+
+  http_code="${resp##*$'\n'}"
+  resp="${resp%$'\n'*}"
+  if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+    api_message="$(printf '%s' "$resp" | jq -r '.error.message // .message // empty' 2>/dev/null)"
+    [[ -n "$api_message" ]] || api_message="Groq request failed with HTTP $http_code: $(printf '%s' "$resp" | head -c 160)"
+    fail "$api_message"
+  fi
 
   # Surface API errors instead of silently typing nothing.
   if printf '%s' "$resp" | jq -e '.error' >/dev/null 2>&1; then
