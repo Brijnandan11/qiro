@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""Qiro GTK4 layer-shell floating icon widget."""
+"""Qiro GTK4 layer-shell floating icon widget — universal Wayland version."""
 
-import atexit
 import json
 import logging
 import math
 import os
-import shutil
-import signal
 import socket
 import subprocess
 import sys
 import time
-import traceback
 from pathlib import Path
 
 import gi
@@ -26,22 +22,6 @@ from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
 SIZE = 52
 DRAG_THRESHOLD = 4
 DRAG_POLL_MS = 25
-VERSION = "1.0.0"
-
-
-def qiro_bin() -> str:
-    """Locate the qiro CLI, preferring the checkout this widget lives in."""
-    override = os.environ.get("QIRO_BIN")
-    if override:
-        return override
-    here = Path(__file__).resolve().parent
-    for candidate in (here / "qiro", here.parent / "bin" / "qiro"):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    found = shutil.which("qiro")
-    if found:
-        return found
-    return str(here / "qiro")
 
 
 def runtime_dir() -> Path:
@@ -59,19 +39,11 @@ STATE_FILE = RT / "gui_state.json"
 LAST_ERROR = RT / "last_error"
 LOG = RT / "gui.log"
 
-LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
-
-
-def setup_logging(foreground: bool = False) -> None:
-    handlers = []
-    try:
-        handlers.append(logging.FileHandler(LOG, mode="a", encoding="utf-8"))
-    except Exception:
-        pass
-    if foreground:
-        handlers.append(logging.StreamHandler())
-    if handlers:
-        logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, handlers=handlers, force=True)
+logging.basicConfig(
+    filename=str(LOG),
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+)
 
 
 class QiroIcon(Gtk.ApplicationWindow):
@@ -90,6 +62,8 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._press_y = 0.0
         self._grab_cursor = (0.0, 0.0)
         self._drag_timer = 0
+        
+        # Monitor info - will be auto-detected
         self.monitor_name = None
         self.monitor_x = 0
         self.monitor_y = 0
@@ -102,8 +76,10 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.positioned = False
         self.margin_x = 0
         self.margin_y = 0
+        
         self._build_ui()
         self._setup_socket()
+        self._detect_monitor()
 
     def _build_ui(self) -> None:
         Gtk4LayerShell.init_for_window(self)
@@ -123,6 +99,8 @@ class QiroIcon(Gtk.ApplicationWindow):
         .wf-button {
             min-width: 52px;
             min-height: 52px;
+            width: 52px;
+            height: 52px;
             border-radius: 26px;
             background: rgba(20, 22, 28, 0.92);
             border: 1px solid rgba(255,255,255,0.12);
@@ -167,26 +145,6 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.win.set_child(self.button)
         self.win.connect("close-request", self._on_close)
 
-    def _icon_name(self, state: str) -> str | None:
-        """Return the first icon that this theme actually has."""
-        candidates = {
-            "idle": ("audio-input-microphone-symbolic", "microphone-symbolic",
-                     "audio-input-microphone"),
-            "recording": ("media-record-symbolic", "media-record", "record"),
-            "done": ("emblem-ok-symbolic", "object-select-symbolic", "emblem-ok"),
-            "error": ("dialog-warning-symbolic", "dialog-warning", "dialog-error"),
-        }.get(state, ("audio-input-microphone-symbolic",))
-        try:
-            display = Gdk.Display.get_default()
-            theme = Gtk.IconTheme.get_for_display(display) if display else None
-            if theme is not None:
-                for name in candidates:
-                    if theme.has_icon(name):
-                        return name
-        except Exception:
-            pass
-        return None
-
     def _set_icon(self, state: str) -> None:
         for child in list(self.button):
             self.button.remove(child)
@@ -199,24 +157,20 @@ class QiroIcon(Gtk.ApplicationWindow):
             self._spinner = spinner
             self._icon = None
         else:
-            name = self._icon_name(state)
-            if name:
-                icon = Gtk.Image.new_from_icon_name(name)
-                icon.set_pixel_size(24)
-                icon.add_css_class(f"wf-{state}")
-                icon.set_halign(Gtk.Align.CENTER)
-                icon.set_valign(Gtk.Align.CENTER)
-                widget = icon
-            else:
-                # Icon themes can be incomplete; a glyph keeps the button usable.
-                glyph = {"idle": "🎤", "recording": "●", "done": "✓", "error": "!"}.get(state, "🎤")
-                label = Gtk.Label(label=glyph)
-                label.add_css_class(f"wf-{state}")
-                label.set_halign(Gtk.Align.CENTER)
-                label.set_valign(Gtk.Align.CENTER)
-                widget = label
-            self.button.append(widget)
-            self._icon = widget
+            icon = Gtk.Image.new_from_icon_name(
+                {
+                    "idle": "audio-input-microphone-symbolic",
+                    "recording": "media-record-symbolic",
+                    "done": "emblem-ok-symbolic",
+                    "error": "dialog-warning-symbolic",
+                }.get(state, "audio-input-microphone-symbolic")
+            )
+            icon.set_pixel_size(24)
+            icon.add_css_class(f"wf-{state}")
+            icon.set_halign(Gtk.Align.CENTER)
+            icon.set_valign(Gtk.Align.CENTER)
+            self.button.append(icon)
+            self._icon = icon
             self._spinner = None
         self.state = state
         try:
@@ -302,6 +256,8 @@ class QiroIcon(Gtk.ApplicationWindow):
             Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.TOP, self.margin_y)
 
     def _cursor_pos(self):
+        """Get cursor position - works on multiple Wayland compositors."""
+        # Try hyprctl (Hyprland)
         try:
             out = subprocess.run(
                 ["hyprctl", "cursorpos"],
@@ -309,15 +265,42 @@ class QiroIcon(Gtk.ApplicationWindow):
                 text=True,
                 timeout=1,
             ).stdout.strip()
+            if "," in out:
+                a, b = out.split(",", 1)
+                return float(a.strip()), float(b.strip())
         except Exception:
-            return None
-        if "," not in out:
-            return None
+            pass
+        
+        # Try swaymsg (Sway)
         try:
-            a, b = out.split(",", 1)
-            return float(a.strip()), float(b.strip())
+            out = subprocess.run(
+                ["swaymsg", "-t", "get_inputs"],
+                capture_output=True,
+                text=True,
+                timeout=1,
+            ).stdout.strip()
+            # Sway doesn't easily give cursor pos, skip
         except Exception:
-            return None
+            pass
+        
+        # Try wlr-ctl (generic wlroots)
+        try:
+            out = subprocess.run(
+                ["wlr-ctl", "cursor", "position"],
+                capture_output=True,
+                text=True,
+                timeout=1,
+            ).stdout.strip()
+            if " " in out:
+                a, b = out.split(" ", 1)
+                return float(a), float(b)
+        except Exception:
+            pass
+        
+        # Try reading from libinput debug events (last resort, requires root)
+        # Not practical for normal use
+        
+        return None
 
     def _on_secondary_pressed(self, gesture, n_press, x, y) -> None:
         self._hide()
@@ -329,8 +312,23 @@ class QiroIcon(Gtk.ApplicationWindow):
         elif self.state == "recording":
             self._stop_recording()
 
-    def _place_on_focused_monitor(self) -> None:
+    def _detect_monitor(self) -> None:
+        """Auto-detect monitor info for current compositor."""
+        # Try Hyprland
+        if self._detect_hyprland():
+            return
+        # Try Sway
+        if self._detect_sway():
+            return
+        # Try generic wlroots via wlr-randr
+        if self._detect_wlr_randr():
+            return
+        # Fallback: use GDK monitor info
+        self._detect_gdk()
+
+    def _detect_hyprland(self) -> bool:
         try:
+            # Get active window to find its monitor
             out = subprocess.run(
                 ["hyprctl", "activewindow", "-j"],
                 capture_output=True,
@@ -338,7 +336,8 @@ class QiroIcon(Gtk.ApplicationWindow):
                 timeout=2,
             ).stdout.strip()
             data = json.loads(out)
-            mon = data.get("monitor")
+            mon_id = data.get("monitor")
+            
             monitors = json.loads(
                 subprocess.run(
                     ["hyprctl", "monitors", "-j"],
@@ -347,9 +346,10 @@ class QiroIcon(Gtk.ApplicationWindow):
                     timeout=2,
                 ).stdout
             )
+            
             focused = None
             for m in monitors:
-                if mon is not None and m.get("id") == mon:
+                if mon_id is not None and m.get("id") == mon_id:
                     focused = m
                     break
             if focused is None:
@@ -357,35 +357,150 @@ class QiroIcon(Gtk.ApplicationWindow):
                     if m.get("focused"):
                         focused = m
                         break
-            if focused is None:
-                return
-            changed = focused.get("name") != self.monitor_name
-            self.monitor_name = focused.get("name")
-            self.monitor_x = int(focused.get("x", 0))
-            self.monitor_y = int(focused.get("y", 0))
-            self.monitor_width = int(focused.get("width", self.monitor_width))
-            self.monitor_height = int(focused.get("height", self.monitor_height))
-            reserved = focused.get("reserved", [0, 0, 0, 0])
-            if isinstance(reserved, list) and len(reserved) >= 4:
-                self.reserved_left = int(reserved[0])
-                self.reserved_top = int(reserved[1])
-                self.reserved_right = int(reserved[2])
-                self.reserved_bottom = int(reserved[3])
-            display = Gdk.Display.get_default()
-            if display:
-                for mon in display.get_monitors():
-                    try:
-                        if mon.get_connector() == self.monitor_name:
-                            Gtk4LayerShell.set_monitor(self, mon)
-                            break
-                    except Exception:
-                        pass
-            if changed:
-                self.positioned = False
+            if focused is None and monitors:
+                focused = monitors[0]
+            
+            if focused:
+                changed = focused.get("name") != self.monitor_name
+                self.monitor_name = focused.get("name")
+                self.monitor_x = int(focused.get("x", 0))
+                self.monitor_y = int(focused.get("y", 0))
+                self.monitor_width = int(focused.get("width", self.monitor_width))
+                self.monitor_height = int(focused.get("height", self.monitor_height))
+                reserved = focused.get("reserved", [0, 0, 0, 0])
+                if isinstance(reserved, list) and len(reserved) >= 4:
+                    self.reserved_left = int(reserved[0])
+                    self.reserved_top = int(reserved[1])
+                    self.reserved_right = int(reserved[2])
+                    self.reserved_bottom = int(reserved[3])
+                
+                # Set GTK monitor
+                display = Gdk.Display.get_default()
+                if display:
+                    for mon in display.get_monitors():
+                        try:
+                            if mon.get_connector() == self.monitor_name:
+                                Gtk4LayerShell.set_monitor(self, mon)
+                                break
+                        except Exception:
+                            pass
+                
+                if changed:
+                    self.positioned = False
+                return True
         except Exception as exc:
-            logging.warning("monitor placement failed: %s", exc)
+            logging.debug("Hyprland monitor detection failed: %s", exc)
+        return False
+
+    def _detect_sway(self) -> bool:
+        try:
+            # Get focused output
+            out = subprocess.run(
+                ["swaymsg", "-t", "get_outputs"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            ).stdout.strip()
+            outputs = json.loads(out)
+            
+            focused_output = None
+            for o in outputs:
+                if o.get("focused"):
+                    focused_output = o
+                    break
+            if focused_output is None and outputs:
+                focused_output = outputs[0]
+            
+            if focused_output:
+                rect = focused_output.get("rect", {})
+                self.monitor_name = focused_output.get("name")
+                self.monitor_x = int(rect.get("x", 0))
+                self.monitor_y = int(rect.get("y", 0))
+                self.monitor_width = int(rect.get("width", self.monitor_width))
+                self.monitor_height = int(rect.get("height", self.monitor_height))
+                
+                # Set GTK monitor
+                display = Gdk.Display.get_default()
+                if display:
+                    for mon in display.get_monitors():
+                        try:
+                            if mon.get_connector() == self.monitor_name:
+                                Gtk4LayerShell.set_monitor(self, mon)
+                                break
+                        except Exception:
+                            pass
+                return True
+        except Exception as exc:
+            logging.debug("Sway monitor detection failed: %s", exc)
+        return False
+
+    def _detect_wlr_randr(self) -> bool:
+        try:
+            out = subprocess.run(
+                ["wlr-randr", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            ).stdout.strip()
+            outputs = json.loads(out)
+            
+            # Find the first enabled output
+            for o in outputs:
+                if o.get("enabled"):
+                    self.monitor_name = o.get("name")
+                    # wlr-randr doesn't give position easily, assume primary at 0,0
+                    self.monitor_x = 0
+                    self.monitor_y = 0
+                    modes = o.get("modes", [])
+                    if modes:
+                        current = next((m for m in modes if m.get("current")), modes[0])
+                        self.monitor_width = int(current.get("width", self.monitor_width))
+                        self.monitor_height = int(current.get("height", self.monitor_height))
+                    
+                    display = Gdk.Display.get_default()
+                    if display:
+                        for mon in display.get_monitors():
+                            try:
+                                if mon.get_connector() == self.monitor_name:
+                                    Gtk4LayerShell.set_monitor(self, mon)
+                                    break
+                            except Exception:
+                                pass
+                    return True
+        except Exception as exc:
+            logging.debug("wlr-randr monitor detection failed: %s", exc)
+        return False
+
+    def _detect_gdk(self) -> bool:
+        """Fallback: use GDK to get primary monitor."""
+        try:
+            display = Gdk.Display.get_default()
+            if not display:
+                return False
+            
+            # Get primary monitor or first monitor
+            monitor = display.get_primary_monitor()
+            if not monitor:
+                monitors = display.get_monitors()
+                if monitors.get_n_items() > 0:
+                    monitor = monitors.get_item(0)
+            
+            if monitor:
+                self.monitor_name = monitor.get_connector() or "default"
+                geometry = monitor.get_geometry()
+                self.monitor_x = geometry.x
+                self.monitor_y = geometry.y
+                self.monitor_width = geometry.width
+                self.monitor_height = geometry.height
+                
+                Gtk4LayerShell.set_monitor(self, monitor)
+                return True
+        except Exception as exc:
+            logging.debug("GDK monitor detection failed: %s", exc)
+        return False
 
     def _set_default_position(self) -> None:
+        """Position at top-right of monitor (inside reserved area)."""
         self.margin_x = max(0, self.monitor_width - self.reserved_left - self.reserved_right - SIZE - 16)
         self.margin_y = 16
         self.positioned = True
@@ -396,74 +511,64 @@ class QiroIcon(Gtk.ApplicationWindow):
         Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.TOP, self.margin_y)
 
     def _show(self) -> None:
-        self._place_on_focused_monitor()
+        # Re-detect monitor in case it changed
+        self._detect_monitor()
+        
         if not self.positioned:
             self._set_default_position()
         else:
             self._apply_margins()
+        
         if self._hide_source:
             try:
                 GLib.source_remove(self._hide_source)
             except Exception:
                 pass
             self._hide_source = 0
+        
         if self.state in ("done", "error"):
             self._set_icon("idle")
+        
         self.win.present()
         self.visible = True
-
-    def _run_qiro(self, *args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
-        env = dict(os.environ, QIRO_QUIET="1")
-        return subprocess.run(
-            [qiro_bin(), *args],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-        )
 
     def _hide(self) -> None:
         self._stop_drag()
         if self.state == "recording":
-            try:
-                self._run_qiro("cancel", timeout=10)
-            except Exception as exc:
-                logging.warning("cancel failed: %s", exc)
+            subprocess.run(
+                [str(Path(__file__).resolve().parent / "qiro"), "cancel"],
+                capture_output=True,
+                text=True,
+            )
         self._set_icon("idle")
         self.win.set_visible(False)
         self.visible = False
 
     def _start_recording(self) -> None:
         self._set_icon("recording")
-        try:
-            self._run_qiro("start", timeout=15)
-        except Exception as exc:
-            logging.error("start failed: %s", exc)
-            self._set_icon("error")
-            self._schedule_hide(4000)
+        subprocess.run(
+            [str(Path(__file__).resolve().parent / "qiro"), "start"],
+            capture_output=True,
+            text=True,
+        )
 
     def _stop_recording(self) -> None:
-        # Never block the GTK main loop: the spinner must keep animating while
-        # the audio is uploaded and transcribed in the background.
         self._set_icon("working")
-        try:
-            subprocess.Popen(
-                [qiro_bin(), "stop"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=dict(os.environ, QIRO_QUIET="1"),
-                start_new_session=True,
-            )
-        except Exception as exc:
-            logging.error("stop failed: %s", exc)
-            self._set_icon("error")
-            self._schedule_hide(4000)
-            return
+        subprocess.run(
+            [str(Path(__file__).resolve().parent / "qiro"), "stop"],
+            capture_output=True,
+            text=True,
+        )
         self._poll_source = GLib.timeout_add(250, self._poll_status)
 
     def _poll_status(self) -> bool:
         try:
-            out = self._run_qiro("status", timeout=2).stdout.strip()
+            out = subprocess.run(
+                [str(Path(__file__).resolve().parent / "qiro"), "status"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            ).stdout.strip()
         except Exception:
             return True
         if out == "idle":
@@ -490,7 +595,7 @@ class QiroIcon(Gtk.ApplicationWindow):
                 pass
         self._hide_source = GLib.timeout_add(ms, self._after_done)
 
-    def _after_done(self) -> None:
+    def _after_done(self) -> bool:
         self._hide_source = 0
         self._set_icon("idle")
         return False
@@ -557,199 +662,54 @@ class QiroIcon(Gtk.ApplicationWindow):
         Gtk.Application.get_default().quit()
 
 
-def send_command(cmd: str, deadline: float = 2.0) -> bool:
-    """Forward a command to a running daemon.
-
-    The daemon may still be initialising when a second hotkey press arrives
-    (the lock is taken before the socket is bound), so retry briefly.
-    """
-    end = time.monotonic() + deadline
-    last_error = None
-    while True:
-        s = None
-        try:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(0.5)
-            s.connect(str(SOCK))
-            s.sendall((cmd + "\n").encode())
-            s.close()
-            return True
-        except Exception as exc:
-            last_error = exc
-            if s is not None:
-                try:
-                    s.close()
-                except Exception:
-                    pass
-            if time.monotonic() >= end:
-                break
-            time.sleep(0.05)
-    logging.error("send_command %s failed: %s", cmd, last_error)
-    return False
-
-
-def daemonize() -> None:
-    """Double-fork so a hotkey or a terminal invocation both return promptly."""
-    if os.environ.get("QIRO_GUI_DAEMONIZED") == "1":
-        return
+def send_command(cmd: str) -> None:
     try:
-        sys.stdout.flush()
-        sys.stderr.flush()
-    except Exception:
-        pass
-    if os.fork() > 0:
-        os._exit(0)
-    os.setsid()
-    if os.fork() > 0:
-        os._exit(0)
-    os.environ["QIRO_GUI_DAEMONIZED"] = "1"
-    os.umask(0o077)
-    os.chdir("/")
-    try:
-        devnull = os.open(os.devnull, os.O_RDWR)
-        os.dup2(devnull, 0)
-        os.dup2(devnull, 1)
-        logfd = os.open(str(LOG), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        os.dup2(logfd, 2)
-    except Exception:
-        pass
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(str(SOCK))
+        s.sendall((cmd + "\n").encode())
+        s.close()
+    except Exception as exc:
+        logging.error("send_command %s failed: %s", cmd, exc)
 
 
-def _cleanup() -> None:
-    try:
-        if SOCK.exists():
-            SOCK.unlink()
-    except Exception:
-        pass
-    try:
-        if PIDFILE.exists():
-            PIDFILE.unlink()
-    except Exception:
-        pass
-
-
-def main() -> int:
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    flags = {a for a in sys.argv[1:] if a.startswith("--")}
-    cmd = args[0] if args else "toggle"
-
-    if cmd in ("version", "-V") or "--version" in flags:
-        print(f"qiro-gui {VERSION}")
-        return 0
-    if cmd in ("-h", "help") or "--help" in flags:
-        print(
-            "usage: qiro-gui [toggle|show|hide|start|stop|cancel|quit|status]\n\n"
-            "  toggle   show the widget, or hide/cancel it       (default)\n"
-            "  show     show the widget\n"
-            "  hide     hide and cancel recording\n"
-            "  start    show the widget and start recording\n"
-            "  stop     stop recording and insert the transcript\n"
-            "  quit     stop the background daemon\n"
-            "  --foreground  stay attached to the terminal\n"
-            "  --version     print the version"
-        )
-        return 0
-
-    foreground = "--foreground" in flags or os.environ.get("QIRO_GUI_FOREGROUND") == "1"
-    setup_logging(foreground=foreground)
-
-    if cmd == "status":
-        try:
-            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            probe.settimeout(0.5)
-            probe.connect(str(SOCK))
-            probe.close()
-            print("running")
-            return 0
-        except Exception:
-            print("stopped")
-            return 1
-
-    lock_fd = os.open(str(LOCK), os.O_RDWR | os.O_CREAT, 0o600)
+def main() -> None:
+    lock_fd = os.open(str(LOCK), os.O_RDWR | os.O_CREAT, 0o644)
     try:
         import fcntl
-
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        is_daemon = True
     except Exception:
-        is_daemon = False
+        # Another daemon is running; forward command.
+        cmd = sys.argv[1] if len(sys.argv) > 1 else "toggle"
+        send_command(cmd)
+        return
 
-    if not is_daemon:
-        # Another daemon is running (or starting); forward the command.
-        if not send_command(cmd):
-            logging.error("qiro-gui daemon did not accept %r", cmd)
-            # Nothing to hide/cancel/quit when no widget is running.
-            if cmd in ("hide", "cancel", "stop", "quit"):
-                try:
-                    SOCK.unlink(missing_ok=True)
-                except Exception:
-                    pass
-                return 0
-            return 1
-        return 0
-
-    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
-        logging.error("no Wayland or X display; cannot show the widget")
-        return 1
-
-    if not foreground:
-        daemonize()
-
-    # Keep the lock description open for the daemon's lifetime.
-    globals()["_LOCK_FD"] = lock_fd
+    # become daemon
     try:
         PIDFILE.write_text(str(os.getpid()))
-        os.chmod(PIDFILE, 0o600)
     except Exception:
         pass
-    atexit.register(_cleanup)
-
-    logging.info("starting daemon pid=%s cmd=%s", os.getpid(), cmd)
 
     app = Gtk.Application(application_id="org.qiro.icon")
-    state = {"cmd": cmd}
-    window = {"win": None}
+    state = {"cmd": sys.argv[1] if len(sys.argv) > 1 else "toggle"}
 
     def on_activate(a):
         win = QiroIcon(a, state)
         win.set_default_size(SIZE, SIZE)
-        window["win"] = win
         cmd = state["cmd"]
         if cmd == "start":
             GLib.idle_add(lambda: (win._show(), win._start_recording()))
         elif cmd == "show":
             GLib.idle_add(win._show)
-        elif cmd in ("hide", "cancel"):
+        elif cmd == "hide" or cmd == "cancel":
             GLib.idle_add(win._hide)
         elif cmd == "stop":
             GLib.idle_add(lambda: (win._show(), win._stop_recording() if win.state == "recording" else None))
         else:
             GLib.idle_add(win._show)
 
-    def on_signal(*_):
-        logging.info("received signal, quitting")
-        GLib.idle_add(app.quit)
-
-    def on_shutdown(*_args):
-        _cleanup()
-
     app.connect("activate", on_activate)
-    app.connect("shutdown", on_shutdown)
-    try:
-        signal.signal(signal.SIGTERM, on_signal)
-        signal.signal(signal.SIGINT, on_signal)
-    except Exception:
-        pass
-
-    try:
-        app.run()
-    except Exception:
-        logging.exception("fatal error in the qiro widget")
-        return 1
-    finally:
-        _cleanup()
-    return 0
+    app.run()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
