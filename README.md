@@ -33,6 +33,7 @@ notification and restarts the widget so the update takes effect. Set
 
 - **Super+Alt+W** – show the floating icon. Left-click it and speak; left-click again to stop. The text appears where your cursor is.
 - **Super+Alt+X** – cancel the current recording and hide the icon.
+- **Super+Alt+R** – start recording directly (no widget click needed). Press again to stop and type.
 - **Right-click the icon** – cancel and hide.
 - Press the shortcut again while the icon is visible to start or stop recording; the icon stays on screen between dictations.
 
