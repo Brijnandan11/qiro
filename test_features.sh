@@ -134,6 +134,7 @@ t0="$EPOCHREALTIME"; out="$(clean_text "um hello world")"; rc=$?; ms="$(ms_since
 check "parses model output" "Hello world." "$out" "$ms"
 t0="$EPOCHREALTIME"
 grep -q "$API_BASE/chat/completions" "$STUB_CAPTURE"; check "posts to chat/completions" 0 "$?" "$(ms_since "$t0")"
+grep -q "Expect:" "$STUB_CAPTURE"; check "cleanup disables Expect 100-continue" 0 "$?" 0
 grep -q '"model": *"openai/gpt-oss-20b"' "$STUB_CAPTURE" || grep -q 'openai/gpt-oss-20b' "$STUB_CAPTURE"
 check "sends CLEANUP_MODEL" 0 "$?" 0
 
@@ -186,6 +187,7 @@ t0="$EPOCHREALTIME"; out="$(transcribe "$TMP/clip.wav")"; rc=$?; ms="$(ms_since 
 check "transcribe returns text" "hola mundo" "$out" "$ms"
 grep -q "/audio/transcriptions" "$STUB_CAPTURE"; check "transcribe uses transcriptions endpoint" 0 "$?" 0
 grep -q "model=whisper-large-v3-turbo" "$STUB_CAPTURE"; check "transcribe keeps turbo model" 0 "$?" 0
+grep -q "Expect:" "$STUB_CAPTURE"; check "upload disables Expect 100-continue" 0 "$?" 0
 
 # ===========================================================================
 section "config loading (load_file)"
@@ -227,6 +229,62 @@ fi
 for f in assets/widget/idle.svg assets/widget/listening.svg assets/widget/waiting.svg assets/widget/done.svg; do
   [[ -f "$f" ]]; check "asset exists: $f" 0 "$?" 0
 done
+
+# ===========================================================================
+section "timing helper"
+a="$(now_us)"; sleep 0.05; b="$(now_us)"
+[[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ ]]; check "now_us returns digits" 0 "$?" 0
+(( b > a )); check "now_us advances" 0 "$?" 0
+(( b - a >= 40000 && b - a <= 200000 )); check "now_us is microseconds" 0 "$?" "$(( (b - a) / 1000 ))"
+
+# ===========================================================================
+section "pipeline — stubbed recorder + curl (no audio, no network)"
+# Copy the tool into a temp install so ROOT/history is isolated, then run the
+# real start/stop path: fake pw-record writes a few bytes, stub curl answers.
+APPDIR="$TMP/app"
+mkdir -p "$APPDIR/bin"
+cp ./bin/qiro "$APPDIR/bin/qiro"
+chmod +x "$APPDIR/bin/qiro"
+cat >"$TMP/bin/pw-record" <<'REC'
+#!/usr/bin/env bash
+# Writes just enough of a file to look like a take, then waits for SIGINT.
+wav="${!#}"
+printf 'RIFF....WAVE' >"$wav"
+trap 'exit 0' INT TERM
+while :; do sleep 0.02; done
+REC
+chmod +x "$TMP/bin/pw-record"
+
+PIPENV="$TMP/run-pipeline"
+mkdir -p "$PIPENV"
+t0="$EPOCHREALTIME"
+(
+  export PATH="$TMP/bin:$PATH"
+  export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+  export XDG_RUNTIME_DIR="$PIPENV"
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 QIRO_TIMING=1
+  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0
+  # shellcheck disable=SC1091
+  source "$APPDIR/bin/qiro" --version >/dev/null
+  set +u
+  start_recording >/dev/null 2>&1
+  # Pretend the take lasted five seconds.
+  printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
+  stop_recording >/dev/null 2>&1
+  printf 'RC=%s\n' "$?"
+  [[ -e "$STATE/pid" ]] && printf 'PIDFILE=left\n' || printf 'PIDFILE=removed\n'
+  [[ -e "$STATE/clip.wav" ]] && printf 'CLIP=left\n' || printf 'CLIP=removed\n'
+) >"$TMP/pipeline.out" 2>&1
+ms="$(ms_since "$t0")"
+
+check "stop_recording succeeds" 1 "$(grep -c 'RC=0' "$TMP/pipeline.out")" "$ms"
+check "pid file cleared" 1 "$(grep -c 'PIDFILE=removed' "$TMP/pipeline.out")" 0
+check "clip deleted after transcription" 1 "$(grep -c 'CLIP=removed' "$TMP/pipeline.out")" 0
+HLOG="$APPDIR/history/$(date +%Y-%m).log"
+grep -q 'OUT: hola mundo' "$HLOG" 2>/dev/null
+check "transcript written to history" 0 "$?" 0
+grep -q 'RAW: hola mundo' "$HLOG" 2>/dev/null
+check "raw transcript written to history" 0 "$?" 0
 
 # ===========================================================================
 printf '\n== SUMMARY ==\n'

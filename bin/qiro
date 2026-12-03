@@ -93,6 +93,18 @@ notify() {
 
 need() { command -v "$1" >/dev/null 2>&1 || fail "missing dependency: $1"; }
 
+# Opt-in timing (QIRO_TIMING=1): print where each second of a dictation goes,
+# so a slow translate run can be diagnosed instead of guessed at. EPOCHREALTIME
+# is bash 5 wall-clock with microseconds; it costs nothing and spawns nothing.
+now_us() {
+  local t="${EPOCHREALTIME:-}"
+  if [[ -n "$t" ]]; then
+    printf '%s' $(( ${t%.*} * 1000000 + 10#${t#*.} ))
+  else
+    printf '%s' $(( $(date +%s%N) / 1000 ))
+  fi
+}
+
 # Pick a working Wayland text-injection tool.
 # ydotool injects real keycodes through uinput, so it keeps working on
 # compositors that ignore wtype's temporary keymap (Hyprland 0.56+ does).
@@ -134,14 +146,16 @@ recorder_pid() {
 finalize_recorder() {
   local pid="$1"
   kill -INT "$pid" 2>/dev/null
+  # 10 ms polls: pw-record flushes the WAV header in a few ms, so the old
+  # 50 ms sleep cost ~50-100 ms per dictation for nothing.
   for _ in $(seq 1 40); do
     kill -0 "$pid" 2>/dev/null || return 0
-    sleep 0.05
+    sleep 0.01
   done
   kill -KILL "$pid" 2>/dev/null
   for _ in $(seq 1 20); do
     kill -0 "$pid" 2>/dev/null || return 0
-    sleep 0.05
+    sleep 0.01
   done
   return 0
 }
@@ -193,10 +207,11 @@ start_recording() {
 }
 
 stop_recording() {
-  local pid clip="$STATE/clip.wav"
+  local pid clip="$STATE/clip.wav" t0=0
   pid="$(recorder_pid)" || { rm -f "$STATE/pid"; say "nothing recording"; return 0; }
   rm -f "$STATE/last_error"
 
+  [[ "${QIRO_TIMING:-0}" == "1" ]] && t0="$(now_us)"
   finalize_recorder "$pid"
   kill_strays
   rm -f "$STATE/pid"
@@ -209,6 +224,10 @@ stop_recording() {
   if (( duration < 1 )); then
     notify "qiro" "Too short — hold the hotkey a bit longer" "dialog-warning"
     return 1
+  fi
+
+  if [[ "${QIRO_TIMING:-0}" == "1" ]]; then
+    QIRO_T_FINALIZE_MS=$(( ($(now_us) - t0) / 1000 ))
   fi
 
   transcribe_and_insert "$clip"
@@ -235,6 +254,7 @@ transcribe() {
   while :; do
     if resp="$(curl -sS --connect-timeout 10 --max-time 60 -w $'\n%{http_code}' "$endpoint" \
         -H "Authorization: Bearer $GROQ_API_KEY" \
+        -H 'Expect:' \
         -F "file=@$wav" \
         -F "model=$model" \
         -F "response_format=json" \
@@ -340,6 +360,7 @@ clean_text() {
   while (( attempts < 2 )); do
     if resp="$(curl -sS --connect-timeout 5 --max-time 15 -w $'\n%{http_code}' "$API_BASE/chat/completions" \
         -H "Authorization: Bearer $GROQ_API_KEY" \
+        -H 'Expect:' \
         -H "Content-Type: application/json" \
         -d "$payload" 2>/dev/null)"; then
       http_code="${resp##*$'\n'}"
@@ -384,13 +405,15 @@ clean_text() {
 # -------------------------------------------------------------- pipeline -----
 
 transcribe_and_insert() {
-  local wav="$1" raw text
+  local wav="$1" raw text timed=0 t0=0 t_whisper=0 t_cleanup=0 t_insert=0
 
   [[ -n "$GROQ_API_KEY" ]] || fail "no API key — set GROQ_API_KEY in $CONF"
   need curl; need jq
 
+  [[ "${QIRO_TIMING:-0}" == "1" ]] && { timed=1; t0="$(now_us)"; }
   notify "Transcribing…" "sending audio to Groq" "network-transmit-receive"
   raw="$(transcribe "$wav")"
+  if (( timed )); then t_whisper=$(( ($(now_us) - t0) / 1000 )); fi
 
   # Audio is never kept: drop the clip as soon as it has been transcribed.
   rm -f "$wav"
@@ -404,7 +427,9 @@ transcribe_and_insert() {
     # Always run cleanup when level is set, for all languages.
     # The needs_cleanup check is English-only; for other languages
     # cleanup must run to correct grammar, remove fillers, etc.
+    [[ "${QIRO_TIMING:-0}" == "1" ]] && t0="$(now_us)"
     text="$(clean_text "$raw")"
+    if (( timed )); then t_cleanup=$(( ($(now_us) - t0) / 1000 )); fi
     if [[ "$CLEANUP_LEVEL" == "light" && "$MODE" == "transcribe" ]]; then
       say "clean transcript, applied cleanup"
     fi
@@ -416,6 +441,7 @@ transcribe_and_insert() {
   printf '[%s] RAW: %s\n[%s] OUT: %s\n\n' \
     "$(date -Is)" "$raw" "$(date -Is)" "$text" >>"$HISTORY/$(date +%Y-%m).log"
 
+  [[ "${QIRO_TIMING:-0}" == "1" ]] && t0="$(now_us)"
   case "$OUTPUT" in
     clipboard) copy_text "$text"; notify "Copied" "transcript on the clipboard" "edit-copy" ;;
     both)      copy_text "$text"; type_text "$text" || notify "qiro" "could not type — text is on the clipboard" "dialog-warning" ;;
@@ -426,6 +452,11 @@ transcribe_and_insert() {
       fi
       ;;
   esac
+
+  if (( timed )); then
+    t_insert=$(( ($(now_us) - t0) / 1000 ))
+    say "timing: finalize ${QIRO_T_FINALIZE_MS:-?}ms · whisper ${t_whisper}ms · cleanup ${t_cleanup}ms · insert ${t_insert}ms"
+  fi
 
   say "→ $text"
 }

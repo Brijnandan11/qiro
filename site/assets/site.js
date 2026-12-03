@@ -9,7 +9,7 @@
     "[[ -s \"$clip\" ]] || { notify \"qiro\" \"No audio captured\"; return 1; } " +
     "if [[ \"$MODE\" == \"translate\" ]]; then endpoint=\"$API_BASE/audio/translations\"; " +
     "else endpoint=\"$API_BASE/audio/transcriptions\"; fi " +
-    "curl -sS --connect-timeout 10 --max-time 60 -H \"Authorization: Bearer $GROQ_API_KEY\" " +
+    "curl -sS --connect-timeout 10 --max-time 60 -H \"Authorization: Bearer $GROQ_API_KEY\" -H \"Expect:\" " +
     "-F \"file=@$wav\" -F \"model=$model\" -F \"response_format=json\" -F \"temperature=0\" " +
     "raw=\"$(transcribe \"$wav\")\"; rm -f \"$wav\" " +
     "if [[ \"$CLEANUP_LEVEL\" == \"none\" ]] && ! needs_cleanup \"$raw\"; then text=\"$raw\"; " +

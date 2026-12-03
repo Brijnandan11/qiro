@@ -64,6 +64,7 @@ qiro status        # recording | idle
 | `CLEANUP_MODEL` | `openai/gpt-oss-20b` | any Groq chat model |
 | `CLEANUP_LEVEL` | `none` | `none` skips the second API call when speech is clean, saving ~10-15s; `light` runs only when fillers detected; `medium`/`high` always run |
 | `MIC_SOURCE` | system default | see `pactl list short sources` |
+| `QIRO_TIMING` | — | set to `1` to print per-stage timings (finalize, whisper, cleanup, insert) |
 | `OUTPUT` | `type` | `type` / `clipboard` / `both` |
 
 For the fastest same-language dictation, use `MODE="transcribe"` with

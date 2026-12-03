@@ -24,6 +24,9 @@ CLEANUP_LEVEL="none"
 
 # Microphone. Leave empty for the system default.
 # List sources with: pactl list short sources
+# Set to 1 to print per-stage timings (finalize, whisper, cleanup, insert).
+# Helps see where a slow translate run spends its time.
+# QIRO_TIMING=1
 MIC_SOURCE=""
 
 # type | clipboard | both
