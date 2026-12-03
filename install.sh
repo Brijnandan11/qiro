@@ -241,6 +241,7 @@ add_hyprland() {
 
 # qiro dictation
 bind = SUPER ALT, W, exec, $HOME/.local/bin/qiro-gui toggle
+bind = SUPER ALT, R, exec, $HOME/.local/bin/qiro-gui start
 bind = SUPER ALT, X, exec, $HOME/.local/bin/qiro-gui cancel
 EOF
     ok "Hyprland hotkeys configured (reload: hyprctl reload)"
