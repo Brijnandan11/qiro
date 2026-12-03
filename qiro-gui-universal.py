@@ -182,7 +182,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         if self.state == "working":
             return
         self._pressed = True
-        self._dragging = False
+        self._dragging = True
         self._press_x = x
         self._press_y = y
         cursor = self._cursor_pos()
@@ -206,6 +206,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._pressed = False
         if self._dragging:
             self._dragging = False
+            GLib.timeout_add(100, self._click_action)
             return
         if math.hypot(x - self._press_x, y - self._press_y) > DRAG_THRESHOLD:
             return
@@ -224,7 +225,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         if self.state == "working":
             return
         self._pressed = True
-        self._dragging = False
+        self._dragging = True
         self._press_x = x
         self._press_y = y
         cursor = self._cursor_pos()
@@ -248,6 +249,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._pressed = False
         if self._dragging:
             self._dragging = False
+            GLib.timeout_add(100, self._click_action)
             return
         if math.hypot(x - self._press_x, y - self._press_y) > DRAG_THRESHOLD:
             return
