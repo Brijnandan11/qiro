@@ -59,18 +59,19 @@ qiro status        # recording | idle
 | Key | Default | Notes |
 | --- | --- | --- |
 | `GROQ_API_KEY` | — | required, free |
-| `MODE` | `translate` | `translate` = any language → English; `transcribe` keeps source language |
-| `STT_MODEL` | `whisper-large-v3` | Supports translation; `whisper-large-v3-turbo` is faster in `transcribe` mode |
+| `MODE` | `transcribe` | Fast same-language dictation; set `translate` for any language → English |
+| `STT_MODEL` | `whisper-large-v3-turbo` | Faster transcription; translation mode automatically uses `whisper-large-v3` |
+| `LANGUAGE` | `en` | Language hint for transcription; set empty to auto-detect |
 | `CLEANUP_MODEL` | `openai/gpt-oss-20b` | any Groq chat model |
 | `CLEANUP_LEVEL` | `none` | `none` skips the second API call when speech is clean, saving ~10-15s; `light` runs only when fillers detected; `medium`/`high` always run |
 | `MIC_SOURCE` | system default | see `pactl list short sources` |
 | `QIRO_TIMING` | — | set to `1` to print per-stage timings (finalize, whisper, cleanup, insert) |
 | `OUTPUT` | `type` | `type` / `clipboard` / `both` |
 
-For the fastest same-language dictation, use `MODE="transcribe"` with
-`STT_MODEL="whisper-large-v3-turbo"`. Translation mode uses `whisper-large-v3`;
-the turbo model does not support translation. Ordinary speech skips the cleanup
-request; detected fillers, repeated phrases, and corrections use a second pass
+English dictation uses the faster turbo model and an English language hint by
+default. Set `MODE="translate"` to translate other languages into English;
+translation uses `whisper-large-v3` because turbo does not support that endpoint.
+Ordinary speech skips the cleanup request; detected fillers, repeated phrases, and corrections use a second pass
 that also fixes grammar and punctuation while preserving unique details. Request
 time still depends on recording length and network latency, so a one-second
 result cannot be guaranteed.
