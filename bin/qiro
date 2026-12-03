@@ -394,19 +394,16 @@ transcribe_and_insert() {
     return 1
   fi
 
-  if [[ "$CLEANUP_LEVEL" == "light" ]] && ! needs_cleanup "$raw"; then
-    # When transcribing (keeping source language), skip cleanup for clean speech.
-    # When translating, always run cleanup to ensure English output.
-    if [[ "$MODE" != "translate" ]]; then
-      # transcribe mode: raw keeps source language, skip cleanup if clean
-      text="$raw"
-      say "clean transcript, skipped cleanup"
-    else
-      # translate mode: always run cleanup to ensure English output
-      text="$(clean_text "$raw")"
+  if [[ "$CLEANUP_LEVEL" != "none" ]]; then
+    # Always run cleanup when level is set, for all languages.
+    # The needs_cleanup check is English-only; for other languages
+    # cleanup must run to correct grammar, remove fillers, etc.
+    text="$(clean_text "$raw")"
+    if [[ "$CLEANUP_LEVEL" == "light" && "$MODE" == "transcribe" ]]; then
+      say "clean transcript, applied cleanup"
     fi
   else
-    text="$(clean_text "$raw")"
+    text="$raw"
   fi
   text="${text%$'\n'}"
 
