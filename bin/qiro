@@ -31,8 +31,10 @@ LANGUAGE="en"              # transcription hint; empty means auto-detect
 CLEANUP_MODEL="openai/gpt-oss-20b"
 # Smart cleanup: "light" only runs the second API call when fillers/repeats are detected.
 # Clean speech skips cleanup entirely, saving ~10-15s per dictation.
-CLEANUP_LEVEL="none"      # none | light | medium | high
-# Default to any-language-to-English translation. Set transcribe to keep source language.
+CLEANUP_LEVEL="light"      # none | light | medium | high
+# Default to light cleanup: removes fillers, fixes grammar, handles self-corrections
+# (e.g., "my age is 25 no no 26" becomes "my age is 26").
+# Set to "none" to disable cleanup entirely.
 MODE="translate"           # translate (any language -> English) | transcribe
 MIC_SOURCE=""              # empty = system default microphone
 OUTPUT="type"              # type | clipboard | both
