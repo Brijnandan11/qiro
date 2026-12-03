@@ -77,6 +77,18 @@ that also fixes grammar and punctuation while preserving unique details. Request
 time still depends on recording length and network latency, so a one-second
 result cannot be guaranteed.
 
+## Supported distributions
+
+The installer has package-manager setup paths for Ubuntu and Linux Mint
+(APT), Fedora (DNF), Arch Linux (Pacman), and openSUSE (Zypper). Other
+distributions may work, but may require installing dependencies manually.
+These installer paths are not a guarantee that every release or desktop
+configuration has been tested.
+
+qiro is designed for Wayland sessions. See [Requirements](#requirements) for
+the runtime dependencies; widget and shortcut support can also vary by
+compositor and desktop configuration.
+
 ## Requirements
 
 `pw-record` (PipeWire), `curl`, `jq`, `wtype` (or `ydotool`), and for the widget `python3-gi`, GTK4, and `gtk4-layer-shell`. The widget floats above windows without taking focus.
