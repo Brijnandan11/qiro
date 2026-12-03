@@ -269,7 +269,7 @@ transcribe() {
 cleanup_prompt() {
   local level="$1"
   case "$level" in
-    light)  echo "Remove verbal fillers such as um, uh, erm, hmm, ah, you know, I mean, sort of, kind of, and like when it is only a filler (keep literal comparisons). Remove accidental repeated words, phrases, and sentences, but keep deliberate emphasis. Correct grammar and punctuation while preserving every unique fact, clause, detail, name, and number. For example, \"users can user can user can just get an idea and tell them tell them how to improve it\" becomes \"Users can get an idea and tell them how to improve it.\" Never summarize or drop unique content." ;;
+    light)  echo "Remove verbal fillers such as um, uh, erm, hmm, ah, you know, I mean, sort of, kind of, and like when it is only a filler (keep literal comparisons). Remove accidental repeated words, phrases, and sentences, but keep deliberate emphasis. Correct grammar and punctuation while preserving every unique fact, clause, detail, name, and number. Remove speech the speaker explicitly retracted or corrected, e.g. 'I am not a human being. Actually, I am a ghost.' becomes 'I am a ghost.' Never summarize or drop unique content except explicitly retracted speech. For example, \"users can user can user can just get an idea and tell them tell them how to improve it\" becomes \"Users can get an idea and tell them how to improve it.\"" ;;
     medium) echo "Remove filler words and fix grammar, and improve clarity and flow without dropping, shortening, or summarizing any content." ;;
     high)   echo "Polish wording and sentence flow, but keep every fact, clause, and detail; do not summarize or omit anything." ;;
     *)      echo "Only remove filler words and spoken self-corrections. Do not drop any other content." ;;
@@ -356,8 +356,7 @@ clean_text() {
 
   if [[ -z "$out" ]]; then
     say "cleanup unavailable${curl_error:+ ($curl_error)}; applying local cleanup"
-    # Conservative local fallback; keep context-dependent words like "like"
-    # unless the cleanup model can distinguish filler from literal meaning.
+    # Local fallback: remove fillers, fix grammar, and handle retraction
     printf '%s' "$raw" | sed -E \
       -e 's/\b([Uu]m|[Uu]h|[Ee]rm|[Hh]mm|[Aa]h)\b[,.!?;:]?[[:space:]]*//g' \
       -e "s/\\b([Ss]he|[Hh]e|[Ii]t) don.t\\b/\\1 does not/g" \
@@ -367,7 +366,10 @@ clean_text() {
       -e 's/[[:space:]]{2,}/ /g' \
       -e 's/[[:space:]]+([,.!?;:])/\1/g' \
       -e 's/^[[:space:],;:]*//' \
-      -e 's/[[:space:]]*$//'
+      -e 's/[[:space:]]*$//' \
+      -e 's/\\bActually,?\\b//g' \
+      -e 's/\\bNo no no,?//g' \
+      -e 's/\\bSo,?\\b//g'
     return 0
   fi
 
