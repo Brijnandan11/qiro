@@ -20,7 +20,7 @@ gi.require_version("Gtk4LayerShell", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
 
 SIZE = 52
-DRAG_THRESHOLD = 4
+DRAG_THRESHOLD = 8
 DRAG_POLL_MS = 25
 
 
@@ -297,9 +297,36 @@ class QiroIcon(Gtk.ApplicationWindow):
         except Exception:
             pass
         
-        # Try reading from libinput debug events (last resort, requires root)
-        # Not practical for normal use
+        # Try GNOME/KDE/other via wlroots xdg-activation or x11
+        try:
+            out = subprocess.run(
+                ["slurp"],
+                capture_output=True,
+                text=True,
+                timeout=1,
+            ).stdout.strip()
+            # slurp gives selection rect, not cursor pos - skip
+        except Exception:
+            pass
         
+        # Try reading from cursor position via xdotool (if X11 running)
+        try:
+            out = subprocess.run(
+                ["xdotool", "getmouselocation", "--shell"],
+                capture_output=True,
+                text=True,
+                timeout=1,
+            ).stdout.strip()
+            # Parse XYMI=... XMVI=... YMVI=...
+            for line in out.split("\n"):
+                if line.startswith("XMI="):
+                    x = int(line.split("=")[1])
+                if line.startswith("YMI="):
+                    y = int(line.split("=")[1])
+        except Exception:
+            pass
+        
+        # Fallback: use GDK monitor info
         return None
 
     def _on_secondary_pressed(self, gesture, n_press, x, y) -> None:
