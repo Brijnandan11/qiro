@@ -220,6 +220,48 @@ class QiroIcon(Gtk.ApplicationWindow):
             self._drag_timer = 0
         self._pressed = False
 
+    def _on_primary_pressed(self, gesture, n_press, x, y) -> None:
+        if self.state == "working":
+            return
+        self._pressed = True
+        self._dragging = False
+        self._press_x = x
+        self._press_y = y
+        cursor = self._cursor_pos()
+        if cursor is None:
+            cursor = (
+                self.monitor_x + self.reserved_left + self.margin_x + x,
+                self.monitor_y + self.reserved_top + self.margin_y + y,
+            )
+        self._grab_cursor = cursor
+        if self._drag_timer:
+            try:
+                GLib.source_remove(self._drag_timer)
+            except Exception:
+                pass
+        self._drag_timer = GLib.timeout_add(DRAG_POLL_MS, self._poll_drag)
+
+    def _on_primary_released(self, gesture, n_press, x, y) -> None:
+        self._stop_drag()
+        if not self._pressed:
+            return
+        self._pressed = False
+        if self._dragging:
+            self._dragging = False
+            return
+        if math.hypot(x - self._press_x, y - self._press_y) > DRAG_THRESHOLD:
+            return
+        self._click_action()
+
+    def _stop_drag(self) -> None:
+        if self._drag_timer:
+            try:
+                GLib.source_remove(self._drag_timer)
+            except Exception:
+                pass
+            self._drag_timer = 0
+        self._pressed = False
+
     def _poll_drag(self) -> bool:
         if not self._pressed:
             self._drag_timer = 0
@@ -227,13 +269,28 @@ class QiroIcon(Gtk.ApplicationWindow):
         cursor = self._cursor_pos()
         if cursor is None:
             return True
-        if not self._dragging:
-            dx = cursor[0] - self._grab_cursor[0]
-            dy = cursor[1] - self._grab_cursor[1]
-            if (dx * dx + dy * dy) ** 0.5 >= DRAG_THRESHOLD:
-                self._dragging = True
-        if self._dragging:
-            self._move_icon(cursor[0] - self._press_x, cursor[1] - self._press_y)
+        # Always update widget position to follow cursor when pressed
+        # Position widget so its center follows cursor, with offset
+        wx = int(cursor[0] - SIZE // 2)
+        wy = int(cursor[1] - SIZE // 2)
+        # Keep within monitor bounds
+        min_x = self.monitor_x + self.reserved_left
+        max_x = self.monitor_x + self.monitor_width - self.reserved_right - SIZE
+        min_y = self.monitor_y + self.reserved_top
+        max_y = self.monitor_y + self.monitor_height - self.reserved_bottom - SIZE
+        if max_x < min_x:
+            max_x = min_x
+        if max_y < min_y:
+            max_y = min_y
+        wx = min(max(wx, min_x), max_x)
+        wy = min(max(wy, min_y), max_y)
+        mx = int(round(wx - (self.monitor_x + self.reserved_left)))
+        my = int(round(wy - (self.monitor_y + self.reserved_top)))
+        if mx != self.margin_x or my != self.margin_y:
+            self.margin_x = mx
+            self.margin_y = my
+            Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.LEFT, self.margin_x)
+            Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.TOP, self.margin_y)
         return True
 
     def _move_icon(self, desired_x: float, desired_y: float) -> None:
