@@ -395,21 +395,16 @@ transcribe_and_insert() {
   fi
 
   if [[ "$CLEANUP_LEVEL" == "light" ]] && ! needs_cleanup "$raw"; then
-    # When translating, always ensure English output; only skip cleanup for clean English.
-    if [[ "$MODE" == "translate" ]]; then
-      # Check if raw contains only ASCII printable chars (basic English check)
-      if printf '%s' "$raw" | grep -q '[^ -~]'; then
-        # Non-ASCII detected (e.g. Bengali, Chinese): run cleanup to translate/clean
-        text="$(clean_text "$raw")"
-      else
-        # Looks like plain ASCII English: safe to skip cleanup
-        text="$raw"
-      fi
-    else
+    # When transcribing (keeping source language), skip cleanup for clean speech.
+    # When translating, always run cleanup to ensure English output.
+    if [[ "$MODE" != "translate" ]]; then
       # transcribe mode: raw keeps source language, skip cleanup if clean
       text="$raw"
+      say "clean transcript, skipped cleanup"
+    else
+      # translate mode: always run cleanup to ensure English output
+      text="$(clean_text "$raw")"
     fi
-    say "clean transcript, skipped cleanup"
   else
     text="$(clean_text "$raw")"
   fi
