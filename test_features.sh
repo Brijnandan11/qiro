@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# qiro smoke tests: exercises the real functions from bin/qiro with a stubbed
+# curl (no audio, no network, no API key) and statically checks the widget.
+#
+# Usage: bash test_features.sh
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$HERE" || exit 1
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+PASS=0
+FAIL=0
+declare -a FAILED=()
+
+# ---- curl stub -------------------------------------------------------------
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+# Records argv, then prints a canned Groq-shaped response.
+{ printf '%s\n' "===CALL==="; printf '%s\n' "$@"; } >>"$STUB_CAPTURE"
+if [[ "${STUB_FAIL:-0}" == "1" ]]; then
+  echo "curl: (7) Failed to connect" >&2
+  exit 7
+fi
+url=""
+for a in "$@"; do
+  [[ "$a" == http* ]] && url="$a"
+done
+case "$url" in
+  */audio/translations|*/audio/transcriptions)
+    printf '{"text":"hola mundo"}\n200' ;;
+  */chat/completions)
+    printf '{"choices":[{"message":{"content":"Hello world."}}]}\n200' ;;
+  *)
+    printf '{}\n200' ;;
+esac
+STUB
+chmod +x "$TMP/bin/curl"
+export PATH="$TMP/bin:$PATH"
+export STUB_CAPTURE="$TMP/capture"
+export STUB_FAIL=0
+
+# ---- load the real implementation -----------------------------------------
+# Keep the install's .env and the user's config out of the test.
+export QIRO_ENV="$TMP/no-env"
+export QIRO_CONFIG="$TMP/no-config"
+export XDG_RUNTIME_DIR="$TMP/run"
+mkdir -p "$XDG_RUNTIME_DIR"
+export GROQ_API_KEY="gsk_test_dummy"
+
+# Sourcing runs the CLI dispatcher; "--version" makes it exit without recording.
+# shellcheck disable=SC1091
+source "./bin/qiro" --version >/dev/null
+set +u   # the sourced script enables -u; tests read optional vars
+
+now_ms() { printf '%s' "${EPOCHREALTIME/./}"; }
+ms_since() { # $1 start (EPOCHREALTIME style) → milliseconds elapsed
+  local a="${1/./}" b; b="$(now_ms)"
+  printf '%d' $(( (10#$b - 10#$a) / 1000 ))
+}
+
+check() { # check <description> <expected> <actual> <elapsed_ms>
+  local desc="$1" want="$2" got="$3" ms="$4"
+  if [[ "$got" == "$want" ]]; then
+    PASS=$((PASS + 1))
+    printf '  PASS  %-52s %5sms\n' "$desc" "$ms"
+  else
+    FAIL=$((FAIL + 1)); FAILED+=("$desc (want=$want got=$got)")
+    printf '  FAIL  %-52s %5sms   want=%s got=%s\n' "$desc" "$ms" "$want" "$got"
+  fi
+}
+
+section() { printf '\n== %s ==\n' "$1"; }
+
+# ===========================================================================
+section "needs_cleanup() — English"
+# expected: 0 = cleanup needed, 1 = clean
+t0="$EPOCHREALTIME"; needs_cleanup "Hello, how are you today?"; rc=$?; check "clean sentence" 1 "$rc" "$(ms_since "$t0")"
+
+for filler in um uh erm hmm ah; do
+  t0="$EPOCHREALTIME"; needs_cleanup "I was $filler thinking about it"; rc=$?
+  check "filler: $filler" 0 "$rc" "$(ms_since "$t0")"
+done
+
+t0="$EPOCHREALTIME"; needs_cleanup "It was, you know, fine"; rc=$?; check "filler: you know" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "I mean it is fine"; rc=$?; check "filler: I mean" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "It is sort of blue"; rc=$?; check "filler: sort of" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "It is kind of blue"; rc=$?; check "filler: kind of" 0 "$rc" "$(ms_since "$t0")"
+
+t0="$EPOCHREALTIME"; needs_cleanup "the the cat sat"; rc=$?; check "stuttered word" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "a rough idea. This is a rough idea"; rc=$?; check "repeated phrase" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "I am not a human being. Actually, I am a ghost."; rc=$?; check "spoken correction" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "She do not like to play football."; rc=$?; check "subject/verb agreement" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "We need 10 persons. No no no, we need 12 persons."; rc=$?; check "no-no-no correction" 0 "$rc" "$(ms_since "$t0")"
+
+# Literal comparisons must not be treated as fillers.
+t0="$EPOCHREALTIME"; needs_cleanup "Sort of blue means a shade of blue."; rc=$?; check "literal 'sort of' (documented gap)" 0 "$rc" "$(ms_since "$t0")"
+
+# ===========================================================================
+section "needs_cleanup() — other languages (English-only detector)"
+es="Hola, ¿cómo estás hoy? Todo bien."
+de="Guten Tag, wie geht es dir heute?"
+fr="Bonjour, comment allez-vous aujourd'hui ?"
+ja="こんにちは、今日は元気ですか。"
+hi="नमस्ते, आज आप कैसे हैं?"
+ar="مرحبا كيف حالك اليوم؟"
+t0="$EPOCHREALTIME"; needs_cleanup "$es"; rc=$?; check "Spanish clean (no false trigger)" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "$de"; rc=$?; check "German clean (no false trigger)" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "$fr"; rc=$?; check "French clean (no false trigger)" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "$ja"; rc=$?; check "Japanese clean (no false trigger)" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "$hi"; rc=$?; check "Hindi clean (no false trigger)" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "$ar"; rc=$?; check "Arabic clean (no false trigger)" 1 "$rc" "$(ms_since "$t0")"
+
+# Non-English filler is NOT detected locally by design (cleanup still runs when
+# CLEANUP_LEVEL != none, per the comment in transcribe_and_insert).
+t0="$EPOCHREALTIME"; needs_cleanup "este, eh, bueno, o sea"; rc=$?; check "Spanish filler (detector is EN-only)" 1 "$rc" "$(ms_since "$t0")"
+
+# ===========================================================================
+section "clean_text() — CLEANUP_LEVEL=none passthrough"
+CLEANUP_LEVEL="none"
+: >"$STUB_CAPTURE"
+t0="$EPOCHREALTIME"; out="$(clean_text "Um, the the raw text")"; rc=$?; ms="$(ms_since "$t0")"
+check "returns raw text unchanged" "Um, the the raw text" "$out" "$ms"
+check "makes no API call" "" "$(cat "$STUB_CAPTURE")" 0
+
+# ===========================================================================
+section "clean_text() — API success"
+CLEANUP_LEVEL="light"; CLEANUP_MODEL="openai/gpt-oss-20b"
+: >"$STUB_CAPTURE"
+t0="$EPOCHREALTIME"; out="$(clean_text "um hello world")"; rc=$?; ms="$(ms_since "$t0")"
+check "parses model output" "Hello world." "$out" "$ms"
+t0="$EPOCHREALTIME"
+grep -q "$API_BASE/chat/completions" "$STUB_CAPTURE"; check "posts to chat/completions" 0 "$?" "$(ms_since "$t0")"
+grep -q '"model": *"openai/gpt-oss-20b"' "$STUB_CAPTURE" || grep -q 'openai/gpt-oss-20b' "$STUB_CAPTURE"
+check "sends CLEANUP_MODEL" 0 "$?" 0
+
+# ===========================================================================
+section "clean_text() — API failure falls back to local sed"
+STUB_FAIL=1
+t0="$EPOCHREALTIME"
+out="$(clean_text "Um, I went to the store to buy milk")"
+ms="$(ms_since "$t0")"
+check "removes leading filler" "I went to the store to buy milk" "$out" "$ms"
+t0="$EPOCHREALTIME"; out="$(clean_text "She do not like it")"; ms="$(ms_since "$t0")"
+check "fixes subject/verb locally" "She does not like it" "$out" "$ms"
+t0="$EPOCHREALTIME"; out="$(clean_text "No no no, we need 12")"; ms="$(ms_since "$t0")"
+check "drops no-no-no locally" "we need 12" "$out" "$ms"
+t0="$EPOCHREALTIME"; out="$(clean_text "So, we need 12")"; ms="$(ms_since "$t0")"
+check "drops leading So, locally" "we need 12" "$out" "$ms"
+t0="$EPOCHREALTIME"; out="$(clean_text "Actually, we need 12")"; ms="$(ms_since "$t0")"
+check "drops leading Actually, locally" "we need 12" "$out" "$ms"
+# Numbers and names survive the local pass.
+t0="$EPOCHREALTIME"; out="$(clean_text "Meet Nilesh at 10 pm")"; ms="$(ms_since "$t0")"
+check "preserves names and numbers" "Meet Nilesh at 10 pm" "$out" "$ms"
+# The local sed pass is English-only: other languages pass through unchanged.
+t0="$EPOCHREALTIME"; out="$(clean_text "Um, hola, ¿cómo estás?")"; ms="$(ms_since "$t0")"
+check "Spanish untouched (EN-only sed)" "hola, ¿cómo estás?" "$out" "$ms"
+t0="$EPOCHREALTIME"; out="$(clean_text "Guten Tag, wie geht es dir?")"; ms="$(ms_since "$t0")"
+check "German untouched (EN-only sed)" "Guten Tag, wie geht es dir?" "$out" "$ms"
+STUB_FAIL=0
+
+# ===========================================================================
+section "transcribe() — endpoint and model selection (stubbed curl)"
+STUB_FAIL=0
+CLEANUP_LEVEL="none"
+
+MODE="translate"; STT_MODEL="whisper-large-v3"
+: >"$STUB_CAPTURE"
+t0="$EPOCHREALTIME"; out="$(transcribe "$TMP/clip.wav")"; rc=$?; ms="$(ms_since "$t0")"
+check "translate returns text" "hola mundo" "$out" "$ms"
+grep -q "/audio/translations" "$STUB_CAPTURE"; check "translate uses translations endpoint" 0 "$?" 0
+grep -q "model=whisper-large-v3" "$STUB_CAPTURE"; check "translate uses large-v3" 0 "$?" 0
+
+STT_MODEL="whisper-large-v3-turbo"
+: >"$STUB_CAPTURE"
+t0="$EPOCHREALTIME"; out="$(transcribe "$TMP/clip.wav")"; rc=$?; ms="$(ms_since "$t0")"
+check "translate+turbo returns text" "hola mundo" "$out" "$ms"
+grep -q "model=whisper-large-v3" "$STUB_CAPTURE"; check "translate+turbo degrades to large-v3" 0 "$?" 0
+
+MODE="transcribe"
+: >"$STUB_CAPTURE"
+t0="$EPOCHREALTIME"; out="$(transcribe "$TMP/clip.wav")"; rc=$?; ms="$(ms_since "$t0")"
+check "transcribe returns text" "hola mundo" "$out" "$ms"
+grep -q "/audio/transcriptions" "$STUB_CAPTURE"; check "transcribe uses transcriptions endpoint" 0 "$?" 0
+grep -q "model=whisper-large-v3-turbo" "$STUB_CAPTURE"; check "transcribe keeps turbo model" 0 "$?" 0
+
+# ===========================================================================
+section "config loading (load_file)"
+cat >"$TMP/cfg" <<'CFG'
+# comment line
+MODE="transcribe"
+CLEANUP_LEVEL='light'
+MIC_SOURCE=
+OUTPUT=clipboard
+CFG
+MODE=""; CLEANUP_LEVEL=""; MIC_SOURCE="default"; OUTPUT=""
+load_file "$TMP/cfg"
+check "reads MODE" "transcribe" "$MODE" 0
+check "reads quoted CLEANUP_LEVEL" "light" "$CLEANUP_LEVEL" 0
+check "empty value does not overwrite" "default" "$MIC_SOURCE" 0
+check "reads OUTPUT" "clipboard" "$OUTPUT" 0
+
+# ===========================================================================
+section "CLI dispatch"
+t0="$EPOCHREALTIME"; v="$(bash ./bin/qiro --version)"; check "--version" "qiro 1.0.0" "$v" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; h="$(bash ./bin/qiro --help)"; rc=$?
+grep -q "cloud push-to-talk dictation" <<<"$h"; check "--help prints usage" 0 "$?" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; s="$(bash ./bin/qiro status)"; check "status reports idle" "idle" "$s" "$(ms_since "$t0")"
+
+# ===========================================================================
+section "static checks — qiro, widget, site"
+t0="$EPOCHREALTIME"; bash -n ./bin/qiro; check "bash syntax: bin/qiro" 0 "$?" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; bash -n ./install.sh; check "bash syntax: install.sh" 0 "$?" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; bash -n ./test_qiro.sh; check "bash syntax: test_qiro.sh" 0 "$?" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; python3 -m py_compile ./bin/qiro-gui.py; check "python syntax: bin/qiro-gui.py" 0 "$?" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; python3 -m py_compile ./qiro-gui-universal.py; check "python syntax: qiro-gui-universal.py" 0 "$?" "$(ms_since "$t0")"
+if command -v node >/dev/null 2>&1; then
+  t0="$EPOCHREALTIME"; node --check ./site/assets/site.js; check "JS syntax: site/assets/site.js" 0 "$?" "$(ms_since "$t0")"
+else
+  echo "  SKIP  node not installed"
+fi
+
+# widget assets referenced by the UI
+for f in assets/widget/idle.svg assets/widget/listening.svg assets/widget/waiting.svg assets/widget/done.svg; do
+  [[ -f "$f" ]]; check "asset exists: $f" 0 "$?" 0
+done
+
+# ===========================================================================
+printf '\n== SUMMARY ==\n'
+printf '  passed: %d\n  failed: %d\n' "$PASS" "$FAIL"
+if (( FAIL > 0 )); then
+  printf '\n  failures:\n'
+  for f in "${FAILED[@]}"; do printf '   - %s\n' "$f"; done
+  printf '\n'
+  exit 1
+fi
+printf '\n  all smoke tests passed\n'

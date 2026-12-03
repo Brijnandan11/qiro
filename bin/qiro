@@ -305,8 +305,11 @@ raise SystemExit(1)
 PY
   # Common subject/verb agreement errors should enter grammar cleanup even
   # when the sentence has no filler, correction cue, or repetition.
+  # Case-insensitive on purpose: this grep passes -i, so a [A-Z][a-z]+ name
+  # pattern would match every word and flag clean speech. Pronouns carry the
+  # signal; "No, <noun>" corrections above still catch retracted facts.
   printf '%s' "$t" | grep -Eiq \
-    '(^|[^[:alnum:]_])(he|she|it|this|that|[A-Z][a-z]+)[[:space:]]+(don.t|do not|have|are|were)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(i|you|we|they)[[:space:]]+(doesn.t|does not|has|is|was)([^[:alnum:]_]|$)' && return 0
+    '(^|[^[:alnum:]_])(he|she|it|this|that)[[:space:]]+(don.t|do not|have|are|were)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(i|you|we|they)[[:space:]]+(doesn.t|does not|has|is|was)([^[:alnum:]_]|$)' && return 0
   return 1
 }
 
@@ -366,11 +369,11 @@ clean_text() {
       -e 's/\b([Tt]hey|[Ww]e|[Yy]ou) does not\b/\1 do not/g' \
       -e 's/[[:space:]]{2,}/ /g' \
       -e 's/[[:space:]]+([,.!?;:])/\1/g' \
+      -e 's/\bActually,?\b//g' \
+      -e 's/\bNo no no,?//g' \
+      -e 's/\bSo,?\b//g' \
       -e 's/^[[:space:],;:]*//' \
-      -e 's/[[:space:]]*$//' \
-      -e 's/\\bActually,?\\b//g' \
-      -e 's/\\bNo no no,?//g' \
-      -e 's/\\bSo,?\\b//g'
+      -e 's/[[:space:]]*$//'
     return 0
   fi
 
