@@ -272,9 +272,9 @@ class QiroIcon(Gtk.ApplicationWindow):
         if cursor is None:
             return True
         # Always update widget position to follow cursor when pressed
-        # Position widget so its center follows cursor, with offset
-        wx = int(cursor[0] - SIZE // 2)
-        wy = int(cursor[1] - SIZE // 2)
+        # Position widget top-left corner at cursor position (minus small offset)
+        wx = int(cursor[0] - 10)  # 10px offset so cursor isn't under widget
+        wy = int(cursor[1] - 10)
         # Keep within monitor bounds
         min_x = self.monitor_x + self.reserved_left
         max_x = self.monitor_x + self.monitor_width - self.reserved_right - SIZE
@@ -288,11 +288,11 @@ class QiroIcon(Gtk.ApplicationWindow):
         wy = min(max(wy, min_y), max_y)
         mx = int(round(wx - (self.monitor_x + self.reserved_left)))
         my = int(round(wy - (self.monitor_y + self.reserved_top)))
-        if mx != self.margin_x or my != self.margin_y:
-            self.margin_x = mx
-            self.margin_y = my
-            Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.LEFT, self.margin_x)
-            Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.TOP, self.margin_y)
+        # Always update margins so widget follows cursor smoothly
+        self.margin_x = mx
+        self.margin_y = my
+        Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.LEFT, self.margin_x)
+        Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.TOP, self.margin_y)
         return True
 
     def _move_icon(self, desired_x: float, desired_y: float) -> None:
