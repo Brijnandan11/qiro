@@ -237,20 +237,24 @@ transcribe() {
   local language_arg=()
 
   if [[ "$MODE" == "translate" ]]; then
-    endpoint="$API_BASE/audio/translations"     # always English out
+    # Always use translations endpoint for translate mode; output is guaranteed English.
+    endpoint="$API_BASE/audio/translations"
+    model="$STT_MODEL"
+    # Groq's turbo model does not implement the translation endpoint. Keep
+    # translate mode functional even when an older config explicitly selects it.
+    if [[ "$MODE" == "translate" && "$model" == "whisper-large-v3-turbo" ]]; then
+      model="whisper-large-v3"
+    fi
+    # Explicitly force English response; some Groq models may return source language
+    # if language arg is passed, so we omit the language argument entirely.
+    language_arg=()
   else
-    endpoint="$API_BASE/audio/transcriptions"   # keeps source language
-  fi
-  model="$STT_MODEL"
-  # Groq's turbo model does not implement the translation endpoint. Keep
-  # translate mode functional even when an older config explicitly selects it.
-  if [[ "$MODE" == "translate" && "$model" == "whisper-large-v3-turbo" ]]; then
-    model="whisper-large-v3"
-  fi
-  # A language hint avoids auto-detection overhead for the common English
-  # dictation path. The translation endpoint always targets English itself.
-  if [[ "$MODE" != "translate" && -n "$LANGUAGE" ]]; then
-    language_arg=(-F "language=$LANGUAGE")
+    # transcribe mode: keep source language; optional language hint for auto-detection.
+    endpoint="$API_BASE/audio/transcriptions"
+    model="$STT_MODEL"
+    if [[ -n "$LANGUAGE" ]]; then
+      language_arg=(-F "language=$LANGUAGE")
+    fi
   fi
 
   local resp http_code api_message curl_error attempts=0
