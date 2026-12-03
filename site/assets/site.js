@@ -12,7 +12,7 @@
     "curl -sS --connect-timeout 10 --max-time 60 -H \"Authorization: Bearer $GROQ_API_KEY\" " +
     "-F \"file=@$wav\" -F \"model=$model\" -F \"response_format=json\" -F \"temperature=0\" " +
     "raw=\"$(transcribe \"$wav\")\"; rm -f \"$wav\" " +
-    "if [[ \"$CLEANUP_LEVEL\" == \"light\" ]] && ! needs_cleanup \"$raw\"; then text=\"$raw\"; " +
+    "if [[ \"$CLEANUP_LEVEL\" == \"none\" ]] && ! needs_cleanup \"$raw\"; then text=\"$raw\"; " +
     "else text=\"$(clean_text \"$raw\")\"; fi " +
     "printf '[%s] RAW: %s\\n[%s] OUT: %s\\n\\n' \"$(date -Is)\" \"$raw\" \"$(date -Is)\" \"$text\" >> \"$HISTORY/$(date +%Y-%m).log\" " +
     "case \"$OUTPUT\" in clipboard) copy_text \"$text\";; both) copy_text \"$text\"; type_text \"$text\";; " +

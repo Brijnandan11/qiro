@@ -20,7 +20,7 @@ CLEANUP_MODEL="openai/gpt-oss-20b"
 # Light cleanup only makes a second model request when it detects fillers,
 # repeated phrases, or spoken corrections; ordinary dictation skips that request.
 # Set to none for raw transcription, or medium/high for stronger rewriting.
-CLEANUP_LEVEL="light"
+CLEANUP_LEVEL="none"
 
 # Microphone. Leave empty for the system default.
 # List sources with: pactl list short sources

@@ -28,11 +28,12 @@ GROQ_API_KEY="${GROQ_API_KEY:-}"
 # Best Whisper model for maximum precision across 99 languages.
 # Use "whisper-large-v3-turbo" for fastest transcribe-only (no translation).
 STT_MODEL="whisper-large-v3"
-# Turbo is faster but only for transcribe mode; keep translate mode on large-v3.
+# Best Whisper model for maximum precision across 99 languages.
+# Use "whisper-large-v3-turbo" for fastest transcribe-only (no translation).
 CLEANUP_MODEL="openai/gpt-oss-20b"
 # Smart cleanup: "light" only runs the second API call when fillers/repeats are detected.
 # Clean speech skips cleanup entirely, saving ~10-15s per dictation.
-CLEANUP_LEVEL="light"      # none | light | medium | high
+CLEANUP_LEVEL="none"      # none | light | medium | high
 # Mode: "translate" → any language → English (uses translations endpoint).
 # Mode: "transcribe" → keeps source language (faster, turbo model available).
 MODE="translate"           # translate (any language -> English) | transcribe

@@ -62,7 +62,7 @@ qiro status        # recording | idle
 | `MODE` | `translate` | `translate` = any language → English; `transcribe` keeps source language |
 | `STT_MODEL` | `whisper-large-v3` | Supports translation; `whisper-large-v3-turbo` is faster in `transcribe` mode |
 | `CLEANUP_MODEL` | `openai/gpt-oss-20b` | any Groq chat model |
-| `CLEANUP_LEVEL` | `light` | `none` / `light` / `medium` / `high`; light cleanup runs only when it detects a correction or filler |
+| `CLEANUP_LEVEL` | `none` | `none` skips the second API call when speech is clean, saving ~10-15s; `light` runs only when fillers detected; `medium`/`high` always run |
 | `MIC_SOURCE` | system default | see `pactl list short sources` |
 | `OUTPUT` | `type` | `type` / `clipboard` / `both` |
 
