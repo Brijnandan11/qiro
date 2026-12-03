@@ -2,7 +2,7 @@
 # qiro — cloud push-to-talk dictation for Linux/Wayland.
 #
 # Press the hotkey to start recording, press again to stop. The clip is sent to
-# Groq (free tier), transcribed in English by default, cleaned of filler words and
+# Groq (free tier), translated to English by default, cleaned of filler words and
 # spoken self-corrections, then typed into whatever window has focus.
 #
 # No model runs locally. Only curl, jq, pw-record and wtype/ydotool are used.
@@ -25,16 +25,15 @@ API_BASE="https://api.groq.com/openai/v1"
 # ---------------------------------------------------------------- config -----
 
 GROQ_API_KEY="${GROQ_API_KEY:-}"
-# Turbo is Groq's faster transcription model. Translation mode switches to v3
-# because turbo does not support the translation endpoint.
-STT_MODEL="whisper-large-v3-turbo"
+# Large v3 supports Groq's translation endpoint; turbo does not.
+STT_MODEL="whisper-large-v3"
 LANGUAGE="en"              # transcription hint; empty means auto-detect
 CLEANUP_MODEL="openai/gpt-oss-20b"
 # Smart cleanup: "light" only runs the second API call when fillers/repeats are detected.
 # Clean speech skips cleanup entirely, saving ~10-15s per dictation.
 CLEANUP_LEVEL="none"      # none | light | medium | high
-# Default to fast English dictation. Set MODE=translate for any language → English.
-MODE="transcribe"          # translate (any language -> English) | transcribe
+# Default to any-language-to-English translation. Set transcribe to keep source language.
+MODE="translate"           # translate (any language -> English) | transcribe
 MIC_SOURCE=""              # empty = system default microphone
 OUTPUT="type"              # type | clipboard | both
 SILENCE_WARN=0
