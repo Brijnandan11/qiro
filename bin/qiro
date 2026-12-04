@@ -29,9 +29,12 @@ GROQ_API_KEY="${GROQ_API_KEY:-}"
 STT_MODEL="whisper-large-v3"
 LANGUAGE="en"              # transcription hint; empty means auto-detect
 CLEANUP_MODEL="openai/gpt-oss-20b"
-# Smart cleanup: "light" only runs the second API call when fillers/repeats are detected.
-# Clean speech skips cleanup entirely, saving ~10-15s per dictation.
+# Safe cleanup: with "light" the second API call is skipped when the transcript
+# already looks clean, which removes most of the wait on ordinary dictation.
 CLEANUP_LEVEL="light"      # none | light | medium | high
+# Set CLEANUP_ALWAYS=1 to trust the detector less: the cleanup pass then runs on
+# every dictation, so no disfluency can slip through. Costs one extra round trip.
+CLEANUP_ALWAYS="${CLEANUP_ALWAYS:-0}"   # 0 | 1
 # Default to light cleanup: removes fillers, fixes grammar, handles self-corrections
 # (e.g., "my age is 25 no no 26" becomes "my age is 26").
 # Set to "none" to disable cleanup entirely.
@@ -113,9 +116,12 @@ type_text() {
   if command -v ydotool >/dev/null 2>&1 \
      && [[ -S "${YDOTOOL_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/.ydotool_socket}" ]]; then
     # ydotool 1.x calls the option --key-delay; older builds only had --delay.
-    if ydotool type --help 2>&1 | grep -q -- '--key-delay'; then
+    # One help probe (bash pattern match) instead of two spawns with greps.
+    local usage
+    usage="$(ydotool type --help 2>&1)"
+    if [[ "$usage" == *--key-delay* ]]; then
       yd_delay=(-d 1)
-    elif ydotool type --help 2>&1 | grep -q -- '--delay'; then
+    elif [[ "$usage" == *--delay* ]]; then
       yd_delay=(--delay 1)
     fi
     ydotool type "${yd_delay[@]}" -- "$text" 2>/dev/null && return 0
@@ -311,28 +317,42 @@ cleanup_prompt() {
 # the second API call entirely, which removes most of the wait.
 needs_cleanup() {
   local t="$1"
-  # Fillers, correction cues, or a comma-wrapped "like".
+  # Fillers, correction cues, hesitation marks, or a comma-wrapped "like".
+  # This errs towards running cleanup: a false positive only costs one extra
+  # round trip, while a false negative types a disfluency that the user cannot
+  # fix afterwards.
   printf '%s' "$t" | grep -Eiq \
-    '(^|[^[:alnum:]_])(um|uh|erm|hmm|ah|you know|i mean|sort of|kind of)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(no,?[[:space:]]+no|actually|rather|sorry|wait|correction|scratch that|let me rephrase|instead)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])no[,!?]?[[:space:]]+(i|you|he|she|it|we|they|this|that)([^[:alnum:]_]|$)|,[[:space:]]*like[[:space:]]*,' && return 0
-  # A stuttered whole word ("the the"). Kept separate: a back-reference inside
-  # the alternation above is rejected by GNU grep.
+    '(^|[^[:alnum:]_])(um|umm|uh|uhm|erm|er|hmm|mhm|mm|ah)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(you know|i mean|sort of|kind of|basically|anyway|i guess|you see|okay so|hold on)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(so|and|but|it was|i was|we were|he was|she was|they were)[[:space:]]+like([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(no,?[[:space:]]+no|actually|rather|sorry|wait|correction|scratch that|let me rephrase|instead)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])no[,!?]?[[:space:]]+(i|you|he|she|it|we|they|this|that)([^[:alnum:]_]|$)|,[[:space:]]*like[[:space:]]*,|\.\.\.|—' && return 0
+  # A stuttered whole word ("the the", "the, the", "I — I"). Kept separate: a
+  # back-reference inside the alternation above is rejected by GNU grep.
   printf '%s' "$t" | grep -Eiq '(^|[^[:alnum:]_])([[:alnum:]]+)[[:space:]]+\2([^[:alnum:]_]|$)' && return 0
+  printf '%s' "$t" | grep -Eiq '(^|[^[:alnum:]_])([[:alnum:]]+)[[:space:]]*[,;:—-][[:space:]]+\2([^[:alnum:]_]|$)' && return 0
+  # A bare lowercase "i": Whisper always capitalises the pronoun, so this means
+  # the transcript came out unpunctured/lowercase and needs the model pass.
+  # Case-sensitive on purpose — the greps above all pass -i.
+  printf '%s' "$t" | grep -Eq '(^|[^[:alnum:]_])i([^[:alnum:]_]|$)' && return 0
   # Detect repeated phrases or clauses even when punctuation or a few words
-  # separate them, e.g. "a rough idea. This is a rough idea".
-  python3 - "$t" <<'PY' && return 0
-import re
-import sys
-
-words = re.findall(r"[\w']+", sys.argv[1].casefold())
-for start in range(len(words)):
-    for size in range(2, min(8, len(words) - start + 1)):
-        phrase = words[start:start + size]
-        for gap in range(4):
-            other = start + size + gap
-            if other + size <= len(words) and words[other:other + size] == phrase:
-                raise SystemExit(0)
-raise SystemExit(1)
-PY
+  # separate them, e.g. "a rough idea. This is a rough idea". Pure bash on
+  # purpose: spawning python3 here cost 40-60 ms on every dictation, and this
+  # check runs on the critical path between transcription and insertion.
+  local -a words=()
+  local flat="${t//[![:alnum:]]/ }"
+  flat="${flat,,}"
+  words=( $flat )
+  local n=${#words[@]} start size gap other cur next
+  if (( n >= 4 )); then
+    for (( start = 0; start + 2 <= n; start++ )); do
+      for (( size = 2; size <= 8 && start + size <= n; size++ )); do
+        cur="${words[*]:start:size}"
+        for (( gap = 0; gap < 4; gap++ )); do
+          other=$(( start + size + gap ))
+          (( other + size <= n )) || break
+          next="${words[*]:other:size}"
+          [[ "$next" == "$cur" ]] && return 0
+        done
+      done
+    done
+  fi
   # Common subject/verb agreement errors should enter grammar cleanup even
   # when the sentence has no filler, correction cue, or repetition.
   # Case-insensitive on purpose: this grep passes -i, so a [A-Z][a-z]+ name
@@ -421,7 +441,9 @@ transcribe_and_insert() {
   need curl; need jq
 
   [[ "${QIRO_TIMING:-0}" == "1" ]] && { timed=1; t0="$(now_us)"; }
-  notify "Transcribing…" "sending audio to Groq" "network-transmit-receive"
+  # Cosmetic only: fire the toast in the background so a slow notification
+  # daemon never delays the upload to Groq.
+  notify "Transcribing…" "sending audio to Groq" "network-transmit-receive" &
   raw="$(transcribe "$wav")"
   if (( timed )); then t_whisper=$(( ($(now_us) - t0) / 1000 )); fi
 
@@ -433,10 +455,23 @@ transcribe_and_insert() {
     return 1
   fi
 
+  # Skip the second API call when the transcript is already clean: cleanup
+  # would hand the same text back, and the round trip is most of the wait.
+  # needs_cleanup is English-only, so it is only trusted when the output is
+  # English — always in translate mode, and in transcribe mode only when the
+  # language hint says English. Other languages keep the full cleanup pass.
+  local run_cleanup=1
   if [[ "$CLEANUP_LEVEL" != "none" ]]; then
-    # Always run cleanup when level is set, for all languages.
-    # The needs_cleanup check is English-only; for other languages
-    # cleanup must run to correct grammar, remove fillers, etc.
+    if [[ "${CLEANUP_ALWAYS:-0}" == "1" ]]; then
+      : # user prefers polish over speed: never skip the pass
+    elif [[ "$MODE" == "translate" || "${LANGUAGE,,}" == "en" || "${LANGUAGE,,}" == "en"[-_]* ]]; then
+      needs_cleanup "$raw" || run_cleanup=0
+    fi
+  else
+    run_cleanup=0
+  fi
+
+  if (( run_cleanup )); then
     [[ "${QIRO_TIMING:-0}" == "1" ]] && t0="$(now_us)"
     text="$(clean_text "$raw")"
     if (( timed )); then t_cleanup=$(( ($(now_us) - t0) / 1000 )); fi
@@ -448,8 +483,9 @@ transcribe_and_insert() {
   fi
   text="${text%$'\n'}"
 
+  local stamp; stamp="$(date -Is)"
   printf '[%s] RAW: %s\n[%s] OUT: %s\n\n' \
-    "$(date -Is)" "$raw" "$(date -Is)" "$text" >>"$HISTORY/$(date +%Y-%m).log"
+    "$stamp" "$raw" "$stamp" "$text" >>"$HISTORY/$(date +%Y-%m).log"
 
   [[ "${QIRO_TIMING:-0}" == "1" ]] && t0="$(now_us)"
   case "$OUTPUT" in

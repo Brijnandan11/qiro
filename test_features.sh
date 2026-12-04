@@ -96,6 +96,20 @@ t0="$EPOCHREALTIME"; needs_cleanup "I am not a human being. Actually, I am a gho
 t0="$EPOCHREALTIME"; needs_cleanup "She do not like to play football."; rc=$?; check "subject/verb agreement" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "We need 10 persons. No no no, we need 12 persons."; rc=$?; check "no-no-no correction" 0 "$rc" "$(ms_since "$t0")"
 
+# Situations that used to slip through the gate and type the disfluency raw.
+t0="$EPOCHREALTIME"; needs_cleanup "the, the cat sat"; rc=$?; check "stutter split by a comma" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "wait... let me think"; rc=$?; check "hesitation ellipsis" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "so i think we should go"; rc=$?; check "bare lowercase i (unpunctuated)" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "Basically it works fine"; rc=$?; check "filler: basically" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "er I forgot the name"; rc=$?; check "filler: er" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "okay so the plan is simple"; rc=$?; check "filler: okay so" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "so like the plan is fine"; rc=$?; check "filler: bare 'like' after so/and" 0 "$rc" "$(ms_since "$t0")"
+
+# Capitals and ordinary prose must still skip the pass.
+t0="$EPOCHREALTIME"; needs_cleanup "The meeting is at 3 PM."; rc=$?; check "clean prose still skips" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "Send the report to Ines tomorrow."; rc=$?; check "name with capital I still skips" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "Let me send it to you now."; rc=$?; check "'let me' is not a filler" 1 "$rc" "$(ms_since "$t0")"
+
 # Literal comparisons must not be treated as fillers.
 t0="$EPOCHREALTIME"; needs_cleanup "Sort of blue means a shade of blue."; rc=$?; check "literal 'sort of' (documented gap)" 0 "$rc" "$(ms_since "$t0")"
 
@@ -114,8 +128,9 @@ t0="$EPOCHREALTIME"; needs_cleanup "$ja"; rc=$?; check "Japanese clean (no false
 t0="$EPOCHREALTIME"; needs_cleanup "$hi"; rc=$?; check "Hindi clean (no false trigger)" 1 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "$ar"; rc=$?; check "Arabic clean (no false trigger)" 1 "$rc" "$(ms_since "$t0")"
 
-# Non-English filler is NOT detected locally by design (cleanup still runs when
-# CLEANUP_LEVEL != none, per the comment in transcribe_and_insert).
+# Non-English filler is NOT detected locally by design: the detector is
+# English-only, so non-English transcripts skip the gate and always get the
+# cleanup pass (see transcribe_and_insert), where the model handles them.
 t0="$EPOCHREALTIME"; needs_cleanup "este, eh, bueno, o sea"; rc=$?; check "Spanish filler (detector is EN-only)" 1 "$rc" "$(ms_since "$t0")"
 
 # ===========================================================================
@@ -257,6 +272,7 @@ chmod +x "$TMP/bin/pw-record"
 
 PIPENV="$TMP/run-pipeline"
 mkdir -p "$PIPENV"
+: >"$TMP/capture"   # count API calls for this run only
 t0="$EPOCHREALTIME"
 (
   export PATH="$TMP/bin:$PATH"
@@ -285,6 +301,34 @@ grep -q 'OUT: hola mundo' "$HLOG" 2>/dev/null
 check "transcript written to history" 0 "$?" 0
 grep -q 'RAW: hola mundo' "$HLOG" 2>/dev/null
 check "raw transcript written to history" 0 "$?" 0
+
+# The clean stub transcript must reach the insert stage without a cleanup call.
+check "clean transcript skips the cleanup call" 0 "$(grep -c '/chat/completions' "$TMP/capture")" 0
+
+# CLEANUP_ALWAYS=1 is the escape hatch: same clean transcript, but the second
+# pass must run so no disfluency can slip through.
+PIPENV2="$TMP/run-pipeline-always"
+mkdir -p "$PIPENV2"
+: >"$TMP/capture"
+t0="$EPOCHREALTIME"
+(
+  export PATH="$TMP/bin:$PATH"
+  export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+  export XDG_RUNTIME_DIR="$PIPENV2"
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1
+  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0 CLEANUP_ALWAYS=1
+  # shellcheck disable=SC1091
+  source "$APPDIR/bin/qiro" --version >/dev/null
+  set +u
+  start_recording >/dev/null 2>&1
+  printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
+  stop_recording >/dev/null 2>&1
+) >"$TMP/pipeline2.out" 2>&1
+ms="$(ms_since "$t0")"
+
+check "CLEANUP_ALWAYS forces the cleanup call" 1 "$(grep -c '/chat/completions' "$TMP/capture")" "$ms"
+grep -q 'OUT: Hello world.' "$HLOG" 2>/dev/null
+check "CLEANUP_ALWAYS output is the cleaned text" 0 "$?" 0
 
 # ===========================================================================
 printf '\n== SUMMARY ==\n'

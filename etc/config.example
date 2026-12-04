@@ -18,9 +18,14 @@ STT_MODEL="whisper-large-v3"
 CLEANUP_MODEL="openai/gpt-oss-20b"
 
 # Light cleanup only makes a second model request when it detects fillers,
-# repeated phrases, or spoken corrections; ordinary dictation skips that request.
+# stutters, hesitations, repeated phrases, or spoken corrections; ordinary
+# dictation skips that request.
 # Set to none for raw transcription, or medium/high for stronger rewriting.
-CLEANUP_LEVEL="none"
+CLEANUP_LEVEL="light"
+
+# Set to 1 to always run the cleanup request, even when the transcript looks
+# clean. Slower, but nothing disfluent can slip through.
+CLEANUP_ALWAYS=0
 
 # Microphone. Leave empty for the system default.
 # List sources with: pactl list short sources
