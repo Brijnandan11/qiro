@@ -17,14 +17,13 @@ STT_MODEL="whisper-large-v3"
 # Cleanup model on Groq. openai/gpt-oss-20b is fast and on the free tier.
 CLEANUP_MODEL="openai/gpt-oss-20b"
 
-# Light cleanup only makes a second model request when it detects fillers,
-# stutters, hesitations, repeated phrases, or spoken corrections; ordinary
-# dictation skips that request.
-# Set to none for raw transcription, or medium/high for stronger rewriting.
+# Transcription mode: light cleanup only adds a model request when it detects
+# disfluencies; ordinary speech skips it. Translation mode always adds a text
+# pass to ensure English output. Set to none to disable optional cleanup edits.
 CLEANUP_LEVEL="light"
 
-# Set to 1 to always run the cleanup request, even when the transcript looks
-# clean. Slower, but nothing disfluent can slip through.
+# In transcription mode, set to 1 to always clean up, even when the transcript
+# looks clean. Translation mode always runs its English-output pass.
 CLEANUP_ALWAYS=0
 
 # Microphone. Leave empty for the system default.

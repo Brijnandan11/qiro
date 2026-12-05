@@ -64,19 +64,24 @@ qiro status        # recording | idle
 | `STT_MODEL` | `whisper-large-v3` | Supports Groq translation; turbo is available only in transcription mode |
 | `LANGUAGE` | `en` | Language hint for transcription mode; set empty to auto-detect |
 | `CLEANUP_MODEL` | `openai/gpt-oss-20b` | any Groq chat model |
-| `CLEANUP_LEVEL` | `light` | `none` never cleans up; `light` runs the second call only when the transcript looks disfluent; `medium`/`high` always run |
-| `CLEANUP_ALWAYS` | `0` | set to `1` to skip the gate and always clean up, at the cost of one extra round trip |
+| `CLEANUP_LEVEL` | `light` | `none` skips optional edits; `light` cleans disfluent transcription-mode output; `medium`/`high` always clean |
+| `CLEANUP_ALWAYS` | `0` | in transcription mode, set to `1` to always clean up, at the cost of one extra round trip |
 | `MIC_SOURCE` | system default | see `pactl list short sources` |
 | `QIRO_TIMING` | — | set to `1` to print per-stage timings (finalize, whisper, cleanup, insert) |
 | `OUTPUT` | `type` | `type` / `clipboard` / `both` |
 
 By default, speech in any language is translated to English using
-`whisper-large-v3`. Set `MODE="transcribe"` to keep the source language; this
-mode can use the faster `whisper-large-v3-turbo` model. Turbo does not support
+`whisper-large-v3` followed by a text translation pass. That pass ensures English
+output even if the audio endpoint returns the source language, and preserves
+dictated questions without answering them. Translation mode uses this extra
+request on every clip; `CLEANUP_LEVEL="none"` disables optional edits but keeps
+translation. Set `MODE="transcribe"` to keep the source language; this mode can
+use the faster `whisper-large-v3-turbo` model. Turbo does not support audio
 translation.
-Ordinary speech skips the cleanup request; detected fillers, stutters, hesitations, repeated phrases, and
-spoken corrections use a second pass that also fixes grammar and punctuation
-while preserving unique details. The detector deliberately errs towards cleaning
+In transcription mode, ordinary speech skips the cleanup request; detected
+fillers, stutters, hesitations, repeated phrases, and spoken corrections use a
+second pass that also fixes grammar and punctuation while preserving unique
+details. The detector deliberately errs towards cleaning
 - a wrong guess only costs one extra request, while a missed one would type the
 filler into your document. If you would rather never risk a missed cleanup, set
 `CLEANUP_ALWAYS="1"` and every dictation gets the second pass. Request time
