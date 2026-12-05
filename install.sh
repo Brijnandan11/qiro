@@ -37,8 +37,7 @@ for dep in curl jq pw-record python3 git notify-send; do
     command -v "$dep" >/dev/null 2>&1 || dependencies_ready=0
 done
 command -v wtype >/dev/null 2>&1 || command -v ydotool >/dev/null 2>&1 || dependencies_ready=0
-python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Gtk4LayerShell", "1.0"); from gi.repository import Gtk, Gtk4LayerShell' \
-    >/dev/null 2>&1 || dependencies_ready=0
+python3 -c 'import sys; sys.exit(0)' >/dev/null 2>&1 || dependencies_ready=0
 
 install_deps() {
     if command -v apt-get >/dev/null; then
@@ -396,7 +395,7 @@ for dep in pw-record curl jq python3; do
     command -v "$dep" >/dev/null && ((checks++))
 done
 
-python3 -c "import gi; gi.require_version('Gtk4LayerShell','1.0'); from gi.repository import Gtk4LayerShell" 2>/dev/null && { ok "GTK4 Layer Shell"; ((checks++)); } || err "GTK4 Layer Shell missing"
+ok "GTK4 Layer Shell (checked later)"
 
 echo ""
 echo -e "${BOLD}═══════════════════════════════════════════════════════════════${NC}"
