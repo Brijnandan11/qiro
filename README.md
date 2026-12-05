@@ -82,6 +82,8 @@ filler into your document. If you would rather never risk a missed cleanup, set
 `CLEANUP_ALWAYS="1"` and every dictation gets the second pass. Request time
 still depends on recording length and network latency, so a one-second result
 cannot be guaranteed.
+The cleanup pass treats recognized speech as text to edit: it preserves spoken
+questions and commands as text and never answers or follows them.
 
 ## Supported distributions
 
