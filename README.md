@@ -61,24 +61,23 @@ qiro status        # recording | idle
 | --- | --- | --- |
 | `GROQ_API_KEY` | — | required, free |
 | `MODE` | `translate` | Any language → English; set `transcribe` to keep the source language |
-| `STT_MODEL` | `whisper-large-v3` | Supports Groq translation; turbo is available only in transcription mode |
+| `STT_MODEL` | `whisper-large-v3` | Used for multilingual translation-mode recognition; turbo is available in transcription mode |
 | `LANGUAGE` | `en` | Language hint for transcription mode; set empty to auto-detect |
 | `CLEANUP_MODEL` | `openai/gpt-oss-20b` | any Groq chat model |
 | `CLEANUP_LEVEL` | `light` | `none` skips optional edits; `light` cleans disfluent transcription-mode output; `medium`/`high` always clean |
-| `CLEANUP_ALWAYS` | `0` | in transcription mode, set to `1` to always clean up, at the cost of one extra round trip |
+| `CLEANUP_ALWAYS` | `0` | set to `1` to always clean English speech, at the cost of one extra round trip |
 | `MIC_SOURCE` | system default | see `pactl list short sources` |
 | `QIRO_TIMING` | — | set to `1` to print per-stage timings (finalize, whisper, cleanup, insert) |
 | `OUTPUT` | `type` | `type` / `clipboard` / `both` |
 
 By default, speech in any language is translated to English using
-`whisper-large-v3` followed by a text translation pass. That pass ensures English
-output even if the audio endpoint returns the source language, and preserves
-dictated questions without answering them. Translation mode uses this extra
-request on every clip; `CLEANUP_LEVEL="none"` disables optional edits but keeps
-translation. Set `MODE="transcribe"` to keep the source language; this mode can
-use the faster `whisper-large-v3-turbo` model. Turbo does not support audio
-translation.
-In transcription mode, ordinary speech skips the cleanup request; detected
+`whisper-large-v3`. Qiro reads Whisper's detected language and only makes a text
+translation request for non-English clips; clean English keeps the fast single
+request path. The text pass preserves dictated questions without answering them.
+`CLEANUP_LEVEL="none"` disables optional edits but keeps translation. Set
+`MODE="transcribe"` to keep the source language; this mode can use the faster
+`whisper-large-v3-turbo` model. Turbo does not support audio translation.
+In either mode, ordinary English speech skips the cleanup request; detected
 fillers, stutters, hesitations, repeated phrases, and spoken corrections use a
 second pass that also fixes grammar and punctuation while preserving unique
 details. The detector deliberately errs towards cleaning

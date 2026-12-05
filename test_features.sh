@@ -35,7 +35,7 @@ if [[ "${STUB_FAIL_CHAT:-0}" == "1" && "$url" == */chat/completions ]]; then
 fi
 case "$url" in
   */audio/translations|*/audio/transcriptions)
-    printf '{"text":"hola mundo"}\n200' ;;
+    printf '{"text":"%s","language":"%s"}\n200' "${STUB_TEXT:-hola mundo}" "${STUB_LANGUAGE:-Spanish}" ;;
   */chat/completions)
     printf '{"choices":[{"message":{"content":"Hello world."}}]}\n200' ;;
   *)
@@ -208,8 +208,10 @@ MODE="translate"; STT_MODEL="whisper-large-v3"
 : >"$STUB_CAPTURE"
 t0="$EPOCHREALTIME"; out="$(transcribe "$TMP/clip.wav")"; rc=$?; ms="$(ms_since "$t0")"
 check "translate returns text" "hola mundo" "$out" "$ms"
-grep -q "/audio/translations" "$STUB_CAPTURE"; check "translate uses translations endpoint" 0 "$?" 0
+grep -q "/audio/transcriptions" "$STUB_CAPTURE"; check "translate gets source text and language" 0 "$?" 0
 grep -q "model=whisper-large-v3" "$STUB_CAPTURE"; check "translate uses large-v3" 0 "$?" 0
+grep -q 'response_format=verbose_json' "$STUB_CAPTURE"; check "translate requests language metadata" 0 "$?" 0
+check "source language metadata is saved" "Spanish" "$(cat "$STATE/source-language")" 0
 
 STT_MODEL="whisper-large-v3-turbo"
 : >"$STUB_CAPTURE"
@@ -363,11 +365,12 @@ t0="$EPOCHREALTIME"
   export PATH="$TMP/bin:$PATH"
   export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
   export XDG_RUNTIME_DIR="$PIPENV3"
-  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 MODE=translate STT_MODEL=whisper-large-v3 CLEANUP_LEVEL=none
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 MODE=translate STT_MODEL=whisper-large-v3 CLEANUP_LEVEL=none STUB_LANGUAGE=Chinese STUB_TEXT='你好世界'
   export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0
   # shellcheck disable=SC1091
   source "$APPDIR/bin/qiro" --version >/dev/null
   set +u
+  MODE=translate STT_MODEL=whisper-large-v3 CLEANUP_LEVEL=none
   start_recording >/dev/null 2>&1
   printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
   stop_recording >/dev/null 2>&1
@@ -379,6 +382,30 @@ check "translate mode processes recognized speech" 1 "$(grep -c 'RC=0' "$TMP/pip
 check "translate mode always runs English-output pass" 1 "$(grep -c '/chat/completions' "$TMP/capture")" 0
 grep -q 'OUT: Hello world.' "$HLOG" 2>/dev/null
 check "translation pass output reaches insertion history" 0 "$?" 0
+
+# Clean English speech stays on one fast Whisper request, with no chat pass.
+PIPENV4="$TMP/run-pipeline-english"
+mkdir -p "$PIPENV4"
+: >"$TMP/capture"
+t0="$EPOCHREALTIME"
+(
+  export PATH="$TMP/bin:$PATH"
+  export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+  export XDG_RUNTIME_DIR="$PIPENV4"
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 MODE=translate STT_MODEL=whisper-large-v3 CLEANUP_LEVEL=light
+  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0 STUB_LANGUAGE=English STUB_TEXT='Hello world.'
+  # shellcheck disable=SC1091
+  source "$APPDIR/bin/qiro" --version >/dev/null
+  set +u
+  MODE=translate STT_MODEL=whisper-large-v3 CLEANUP_LEVEL=light
+  start_recording >/dev/null 2>&1
+  printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
+  stop_recording >/dev/null 2>&1
+  printf 'RC=%s\n' "$?"
+) >"$TMP/pipeline4.out" 2>&1
+ms="$(ms_since "$t0")"
+check "clean English translation-mode take completes" 1 "$(grep -c 'RC=0' "$TMP/pipeline4.out")" "$ms"
+check "clean English translation-mode take skips chat pass" 0 "$(grep -c '/chat/completions' "$TMP/capture")" 0
 
 # ===========================================================================
 printf '\n== SUMMARY ==\n'

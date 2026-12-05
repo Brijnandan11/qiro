@@ -241,21 +241,18 @@ stop_recording() {
 # ------------------------------------------------------------- cloud ---------
 
 transcribe() {
-  local wav="$1" endpoint model
+  local wav="$1" endpoint model response_format=json
   local language_arg=()
 
   if [[ "$MODE" == "translate" ]]; then
-    # Always use translations endpoint for translate mode; output is guaranteed English.
-    endpoint="$API_BASE/audio/translations"
+    # Request source-language text plus language metadata. A short text pass is
+    # only needed for non-English speech; English dictation retains the fast path.
+    endpoint="$API_BASE/audio/transcriptions"
+    response_format=verbose_json
     model="$STT_MODEL"
-    # Groq's turbo model does not implement the translation endpoint. Keep
-    # translate mode functional even when an older config explicitly selects it.
-    if [[ "$MODE" == "translate" && "$model" == "whisper-large-v3-turbo" ]]; then
-      model="whisper-large-v3"
-    fi
-    # Explicitly force English response; some Groq models may return source language
-    # if language arg is passed, so we omit the language argument entirely.
-    language_arg=()
+    # Translation mode defaults to v3; preserve support for older configs that
+    # explicitly select turbo by using v3 for the multilingual recognition pass.
+    [[ "$model" == "whisper-large-v3-turbo" ]] && model="whisper-large-v3"
   else
     # transcribe mode: keep source language; optional language hint for auto-detection.
     endpoint="$API_BASE/audio/transcriptions"
@@ -272,7 +269,7 @@ transcribe() {
         -H 'Expect:' \
         -F "file=@$wav" \
         -F "model=$model" \
-        -F "response_format=json" \
+        -F "response_format=$response_format" \
         -F "temperature=0" \
         "${language_arg[@]}" 2>&1)"; then
       break
@@ -298,6 +295,11 @@ transcribe() {
   # Surface API errors instead of silently typing nothing.
   if printf '%s' "$resp" | jq -e '.error' >/dev/null 2>&1; then
     fail "$(printf '%s' "$resp" | jq -r '.error.message // .error')"
+  fi
+
+  if [[ "$MODE" == "translate" ]]; then
+    mkdir -p "$STATE"
+    printf '%s' "$(printf '%s' "$resp" | jq -r '.language // empty')" >"$STATE/source-language"
   fi
 
   printf '%s' "$resp" | jq -r '.text // empty'
@@ -475,16 +477,27 @@ transcribe_and_insert() {
     return 1
   fi
 
-  # The Groq translation endpoint can return source-language text, so translate
-  # mode always runs a text pass that enforces English output. Transcribe mode
-  # keeps the fast detector gate for English cleanup.
-  local run_cleanup=1
+  # Whisper reports the recognized source language in verbose_json. Only
+  # non-English clips need a text translation pass; clean English keeps the
+  # original single-request path. English cleanup still uses the normal gate.
+  local run_cleanup=1 source_language=""
   if [[ "$MODE" == "translate" ]]; then
-    run_cleanup=1
+    source_language="$(cat "$STATE/source-language" 2>/dev/null || true)"
+    case "${source_language,,}" in
+      english|eng|en)
+        run_cleanup=0
+        if [[ "$CLEANUP_LEVEL" != "none" ]]; then
+          if [[ "${CLEANUP_ALWAYS:-0}" == "1" ]] || needs_cleanup "$raw"; then
+            run_cleanup=1
+          fi
+        fi
+        ;;
+      *) run_cleanup=1 ;; # unknown or non-English: fail safe and translate
+    esac
   elif [[ "$CLEANUP_LEVEL" != "none" ]]; then
     if [[ "${CLEANUP_ALWAYS:-0}" == "1" ]]; then
       : # user prefers polish over speed: never skip the pass
-    elif [[ "$MODE" == "translate" || "${LANGUAGE,,}" == "en" || "${LANGUAGE,,}" == "en"[-_]* ]]; then
+    elif [[ "${LANGUAGE,,}" == "en" || "${LANGUAGE,,}" == "en"[-_]* ]]; then
       needs_cleanup "$raw" || run_cleanup=0
     fi
   else
