@@ -206,7 +206,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._pressed = False
         if self._dragging:
             self._dragging = False
-            GLib.timeout_add(100, self._click_action)
+            self._click_action()
             return
         if math.hypot(x - self._press_x, y - self._press_y) > DRAG_THRESHOLD:
             return
@@ -220,6 +220,7 @@ class QiroIcon(Gtk.ApplicationWindow):
                 pass
             self._drag_timer = 0
         self._pressed = False
+        self._dragging = False
 
     def _on_primary_pressed(self, gesture, n_press, x, y) -> None:
         if self.state == "working":
@@ -249,7 +250,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._pressed = False
         if self._dragging:
             self._dragging = False
-            GLib.timeout_add(100, self._click_action)
+            self._click_action()
             return
         if math.hypot(x - self._press_x, y - self._press_y) > DRAG_THRESHOLD:
             return
@@ -263,6 +264,7 @@ class QiroIcon(Gtk.ApplicationWindow):
                 pass
             self._drag_timer = 0
         self._pressed = False
+        self._dragging = False
 
     def _poll_drag(self) -> bool:
         if not self._pressed:
@@ -632,10 +634,11 @@ class QiroIcon(Gtk.ApplicationWindow):
 
     def _start_recording(self) -> None:
         self._set_icon("recording")
-        subprocess.run(
+        # Run qiro start in background to avoid blocking the UI
+        subprocess.Popen(
             [str(Path(__file__).resolve().parent / "qiro"), "start"],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
 
     def _stop_recording(self) -> None:
