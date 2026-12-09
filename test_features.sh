@@ -43,8 +43,19 @@ case "$url" in
 esac
 STUB
 chmod +x "$TMP/bin/curl"
+
+# Text-injection stub: the pipeline must really reach the focused window.
+cat >"$TMP/bin/wtype" <<'WSTUB'
+#!/usr/bin/env bash
+[[ "${1:-}" == -- ]] && shift
+printf '%s\n' "$*" >>"$STUB_TYPED"
+WSTUB
+chmod +x "$TMP/bin/wtype"
+
 export PATH="$TMP/bin:$PATH"
 export STUB_CAPTURE="$TMP/capture"
+export STUB_TYPED="$TMP/typed"
+: >"$STUB_TYPED"
 export STUB_FAIL=0
 export STUB_FAIL_CHAT=0
 
@@ -325,6 +336,8 @@ grep -q 'OUT: hola mundo' "$HLOG" 2>/dev/null
 check "transcript written to history" 0 "$?" 0
 grep -q 'RAW: hola mundo' "$HLOG" 2>/dev/null
 check "raw transcript written to history" 0 "$?" 0
+grep -q '^hola mundo$' "$STUB_TYPED" 2>/dev/null
+check "transcript typed into the focused window" 0 "$?" 0
 
 # The clean English transcript in transcription mode skips the cleanup call.
 check "clean transcript skips the cleanup call" 0 "$(grep -c '/chat/completions' "$TMP/capture")" 0

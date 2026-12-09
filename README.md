@@ -1,6 +1,6 @@
 # qiro
 
-Push-to-talk dictation for Linux/Wayland. Speak in any language, get clean English text typed into whatever window has focus. Nothing runs locally except a recorder and `curl` — transcription and cleanup happen on Groq's free tier.
+Push-to-talk dictation for Linux/Wayland. Speak in any language, get clean English text typed into whatever window has focus. Nothing runs locally except a recorder, an optional `ffmpeg` transcode (it shrinks the upload) and `curl` — transcription and cleanup happen on Groq's free tier.
 
 ## Quick install (one command)
 

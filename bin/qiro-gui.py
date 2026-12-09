@@ -24,6 +24,7 @@ EXPANDED_WIDTH = 168
 WAIT_WIDTH = 140
 DRAG_THRESHOLD = 4
 ASSETS = Path(__file__).resolve().parent.parent / "assets" / "widget"
+QIRO = Path(__file__).resolve().parent / "qiro"
 
 
 def runtime_dir() -> Path:
@@ -64,6 +65,15 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._press_y = 0.0
         self._drag_start_margin_x = 0
         self._drag_start_margin_y = 0
+        # Async pipeline handles. Keeping the shell wrappers off GTK's main loop
+        # is what makes a click feel instant.
+        self._start_process = None
+        self._start_source = 0
+        self._cancel_on_start = False
+        self._stop_process = None
+        self._icons = {}
+        self._detected_at = 0.0
+        self.error_text = ""
         
         # Monitor info - will be auto-detected
         self.monitor_name = None
@@ -160,6 +170,22 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.win.set_child(self.button)
         self.win.connect("close-request", self._on_close)
 
+    def _icon_widget(self, name: str) -> Gtk.Widget:
+        """Return a cached picture for a widget asset.
+
+        Loading and rasterising the SVG on every state change added a visible
+        pause on each click, so each asset is read once and re-parented.
+        """
+        widget = self._icons.get(name)
+        if widget is None:
+            widget = Gtk.Picture.new_for_filename(str(ASSETS / name))
+            widget.set_content_fit(Gtk.ContentFit.CONTAIN)
+            widget.set_size_request(100, 100)
+            widget.set_can_target(False)
+            widget.add_css_class("wf-art")
+            self._icons[name] = widget
+        return widget
+
     def _set_icon(self, state: str) -> None:
         for child in list(self.button):
             self.button.remove(child)
@@ -170,11 +196,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         if state in ("recording", "working"):
             self.button.add_css_class(f"wf-{state}")
             image_name = "listening.svg" if state == "recording" else "waiting.svg"
-            art = Gtk.Picture.new_for_filename(str(ASSETS / image_name))
-            art.set_content_fit(Gtk.ContentFit.CONTAIN)
-            art.set_size_request(100, 100)
-            art.set_can_target(False)
-            art.add_css_class("wf-art")
+            art = self._icon_widget(image_name)
             self.button.append(art)
             self.button.add_css_class("wf-expanded")
             self.button.set_size_request(-1, SIZE)
@@ -189,11 +211,7 @@ class QiroIcon(Gtk.ApplicationWindow):
             self.button.set_size_request(SIZE, SIZE)
             if state in ("idle", "done"):
                 image_name = "idle.svg" if state == "idle" else "done.svg"
-                icon = Gtk.Picture.new_for_filename(str(ASSETS / image_name))
-                icon.set_content_fit(Gtk.ContentFit.CONTAIN)
-                icon.set_size_request(100, 100)
-                icon.set_can_target(False)
-                icon.add_css_class("wf-art")
+                icon = self._icon_widget(image_name)
                 self.button.append(icon)
                 self._icon = icon
                 self._spinner = None
@@ -338,13 +356,24 @@ class QiroIcon(Gtk.ApplicationWindow):
 
     def _click_action(self) -> None:
         logging.info("icon clicked (state=%s)", self.state)
+        # A start or a stop is already in flight: ignore the extra press instead
+        # of launching a second recorder or stopping a take that has not begun.
+        if self._start_process is not None or self._stop_process is not None:
+            logging.info("ignored click while the pipeline is busy")
+            return
         if self.state == "idle":
             self._start_recording()
         elif self.state == "recording":
             self._stop_recording()
 
-    def _detect_monitor(self) -> None:
+    def _detect_monitor(self, force: bool = True) -> None:
         """Auto-detect monitor info for current compositor."""
+        # Showing the icon used to spawn two compositor queries every time; a
+        # short cache keeps repeated shortcut presses responsive.
+        now = time.monotonic()
+        if not force and self._detected_at and (now - self._detected_at) < 2.0:
+            return
+        self._detected_at = now
         # Try Hyprland
         if self._detect_hyprland():
             return
@@ -544,7 +573,7 @@ class QiroIcon(Gtk.ApplicationWindow):
 
     def _show(self) -> None:
         # Re-detect monitor in case it changed
-        self._detect_monitor()
+        self._detect_monitor(force=False)
         
         if not self.positioned:
             self._set_default_position()
@@ -569,84 +598,118 @@ class QiroIcon(Gtk.ApplicationWindow):
 
     def _hide(self) -> None:
         self._stop_drag()
-        if self.state == "recording":
-            subprocess.run(
-                [str(Path(__file__).resolve().parent / "qiro"), "cancel"],
-                capture_output=True,
-                text=True,
-            )
+        if self._start_process is not None:
+            # The recorder is still starting; cancel it once it is up so it
+            # cannot be left capturing with the icon hidden.
+            self._cancel_on_start = True
+        elif self.state == "recording":
+            # Fire and forget: blocking on the cancel kept the icon on screen
+            # until the shell wrapper had exited.
+            self._launch_cancel()
         self._set_icon("idle")
         self.win.set_visible(False)
         self.visible = False
 
-    def _start_recording(self) -> None:
-        # Starting pw-record should be quick, but verify its actual state before
-        # advertising that recording began. The CLI persists startup failures.
-        LAST_ERROR.unlink(missing_ok=True)
-        result = subprocess.run(
-            [str(Path(__file__).resolve().parent / "qiro"), "start"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            env={**os.environ, "QIRO_QUIET": "1"},
-        )
+    def _launch_cancel(self) -> None:
         try:
-            status = subprocess.run(
-                [str(Path(__file__).resolve().parent / "qiro"), "status"],
-                capture_output=True, text=True, timeout=2,
-            ).stdout.strip()
-        except (OSError, subprocess.TimeoutExpired):
-            status = ""
-        if result.returncode == 0 and status == "recording":
-            self._set_icon("recording")
+            subprocess.Popen(
+                [str(QIRO), "cancel"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={**os.environ, "QIRO_QUIET": "1"},
+            )
+        except OSError:
+            logging.debug("could not launch qiro cancel", exc_info=True)
+
+    def _last_error_text(self) -> str:
+        try:
+            return LAST_ERROR.read_text().strip()
+        except OSError:
+            return ""
+
+    def _show_error(self, message: str) -> None:
+        self.error_text = message
+        logging.error("widget error: %s", message)
+        if not self.visible:
             return
-        detail = LAST_ERROR.read_text().strip() if LAST_ERROR.exists() else "Could not start the microphone recorder"
-        logging.error("recording start failed: %s", detail)
         self._set_icon("error")
         self._schedule_hide(4000)
+
+    def _start_recording(self) -> None:
+        # Repaint first, then launch the recorder in the background. Waiting for
+        # the shell wrapper before showing "Listening" was the click delay.
+        LAST_ERROR.unlink(missing_ok=True)
+        self._set_icon("recording")
+        try:
+            self._start_process = subprocess.Popen(
+                [str(QIRO), "start"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={**os.environ, "QIRO_QUIET": "1"},
+            )
+        except OSError as exc:
+            logging.error("could not launch qiro start: %s", exc)
+            self._show_error("Could not start the microphone recorder")
+            return
+        self._start_source = GLib.timeout_add(50, self._poll_start)
+
+    def _poll_start(self) -> bool:
+        process = self._start_process
+        if process is None:
+            self._start_source = 0
+            return False
+        rc = process.poll()
+        if rc is None:
+            return True
+        self._start_process = None
+        self._start_source = 0
+        if self._cancel_on_start:
+            self._cancel_on_start = False
+            self._launch_cancel()
+            return False
+        if rc != 0:
+            self._show_error(
+                self._last_error_text() or "Could not start the microphone recorder"
+            )
+        return False
 
     def _stop_recording(self) -> None:
         self._set_icon("working")
         # Transcription can take over a minute. Keep it off GTK's main loop so
         # click handling, socket commands and status polling continue working.
-        self._stop_process = subprocess.Popen(
-            [str(Path(__file__).resolve().parent / "qiro"), "stop"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env={**os.environ, "QIRO_QUIET": "1"},
-        )
-        self._poll_source = GLib.timeout_add(250, self._poll_status)
+        try:
+            self._stop_process = subprocess.Popen(
+                [str(QIRO), "stop"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={**os.environ, "QIRO_QUIET": "1"},
+            )
+        except OSError as exc:
+            logging.error("could not launch qiro stop: %s", exc)
+            self._show_error("Could not run the transcription step")
+            return
+        if not self._poll_source:
+            self._poll_source = GLib.timeout_add(150, self._poll_status)
 
     def _poll_status(self) -> bool:
-        process = getattr(self, "_stop_process", None)
-        if process is not None and process.poll() is None:
-            return True
-        if process is not None:
-            self._stop_process = None
-        try:
-            out = subprocess.run(
-                [str(Path(__file__).resolve().parent / "qiro"), "status"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-            ).stdout.strip()
-        except Exception:
-            return True
-        if out == "idle":
-            if self._check_last_error():
-                self._set_icon("error")
-                self._schedule_hide(4000)
-            else:
-                self._set_icon("done")
-                self._schedule_hide(1300)
+        # The stop process exits only after the text has been typed, so its exit
+        # status is the result. Polling `qiro status` spawned a shell every
+        # 250 ms for nothing and could report idle mid-transcription.
+        process = self._stop_process
+        if process is None:
+            self._poll_source = 0
             return False
-        return True
-
-    def _check_last_error(self) -> bool:
-        try:
-            return LAST_ERROR.exists() and LAST_ERROR.read_text().strip() != ""
-        except Exception:
-            return False
+        rc = process.poll()
+        if rc is None:
+            return True
+        self._stop_process = None
+        self._poll_source = 0
+        if rc != 0:
+            self._show_error(self._last_error_text() or "No text was inserted")
+        elif self.visible:
+            self._set_icon("done")
+            self._schedule_hide(1300)
+        return False
 
     def _schedule_hide(self, ms: int) -> None:
         if self._hide_source:

@@ -77,10 +77,17 @@ export GROQ_API_KEY
 say()  { [[ -t 2 ]] && printf '%s\n' "$*" >&2; return 0; }
 fail() {
   say "qiro: $*"
-  mkdir -p "$STATE" 2>/dev/null
-  printf '%s' "$*" >"$STATE/last_error" 2>/dev/null
+  error_note "$*"
   notify "qiro" "$*" "dialog-error"
   exit 1
+}
+
+# Persist a message where the widget reads it. Also used for problems that must
+# still surface in the UI but are not fatal to the CLI.
+error_note() {
+  mkdir -p "$STATE" 2>/dev/null
+  printf '%s' "$*" >"$STATE/last_error" 2>/dev/null
+  return 0
 }
 
 # The desktop widget drives the same commands and shows its own status, so it
@@ -135,6 +142,27 @@ type_text() {
 
 copy_text() {
   command -v wl-copy >/dev/null 2>&1 && printf '%s' "$1" | wl-copy 2>/dev/null
+}
+
+# Upload a compressed copy when possible: 30 s of 16 kHz mono WAV is ~960 KB but
+# ~120 KB as FLAC, and the upload is a large share of the wait on normal links.
+# Prints the path to upload; falls back to the WAV on any problem.
+shrink_audio() {
+  local wav="$1" flac size
+  command -v ffmpeg >/dev/null 2>&1 || { printf '%s' "$wav"; return 0; }
+  [[ -s "$wav" ]] || { printf '%s' "$wav"; return 0; }
+  size="$(stat -c %s "$wav" 2>/dev/null || echo 0)"
+  # Short takes are already quick to upload; skip the extra process.
+  (( size >= 20000 )) || { printf '%s' "$wav"; return 0; }
+  flac="${wav%.wav}.flac"
+  if ffmpeg -nostdin -hide_banner -loglevel error -y -i "$wav" \
+       -ac 1 -ar 16000 -c:a flac -compression_level 8 "$flac" >/dev/null 2>&1 \
+     && [[ -s "$flac" ]]; then
+    printf '%s' "$flac"
+  else
+    rm -f "$flac"
+    printf '%s' "$wav"
+  fi
 }
 
 # ------------------------------------------------------------ recording ------
@@ -235,7 +263,15 @@ stop_recording() {
     QIRO_T_FINALIZE_MS=$(( ($(now_us) - t0) / 1000 ))
   fi
 
-  transcribe_and_insert "$clip"
+  # Move the finished take out of the way. The next recording writes clip.wav
+  # again, and an upload still reading the old path would be truncated
+  # mid-transfer, which produced empty transcripts.
+  local take="$STATE/take-$$-$RANDOM.wav"
+  if ! mv -f "$clip" "$take" 2>/dev/null; then
+    take="$clip"
+  fi
+
+  transcribe_and_insert "$take"
 }
 
 # ------------------------------------------------------------- cloud ---------
@@ -355,6 +391,14 @@ needs_cleanup() {
       done
     done
   fi
+  # Explicit correction cues that are not covered by the filler list above:
+  # "make that", "I meant", "no wait", and a number retracted a moment later
+  # ("my age is 25 no, 26"). These are the phrasings the user actually says.
+  printf '%s' "$t" | grep -Eiq \
+    '(^|[^[:alnum:]_])(no wait|make that|i meant|what i meant|let me rephrase|scratch that|never mind|nevermind|hold on|hold up|or rather|i said)([^[:alnum:]_]|$)' && return 0
+  # "... a burger, no, pizza" — a word, a comma, "no" and a replacement.
+  printf '%s' "$t" | grep -Eiq '[[:alnum:]][[:space:]]*,[[:space:]]*no[[:space:]]*,?[[:space:]]+[[:alnum:]]' && return 0
+  printf '%s' "$t" | grep -Eq '[0-9][[:space:]]*,?[[:space:]]*no([^[:alnum:]_]|$)' && return 0
   # Common subject/verb agreement errors should enter grammar cleanup even
   # when the sentence has no filler, correction cue, or repetition.
   # Case-insensitive on purpose: this grep passes -i, so a [A-Z][a-z]+ name
@@ -406,7 +450,7 @@ clean_text() {
 
   local out="" http_code curl_error="" attempts=0
   while (( attempts < 2 )); do
-    if resp="$(curl -sS --connect-timeout 5 --max-time 15 -w $'\n%{http_code}' "$API_BASE/chat/completions" \
+    if resp="$(curl -sS --connect-timeout 4 --max-time 12 -w $'\n%{http_code}' "$API_BASE/chat/completions" \
         -H "Authorization: Bearer $GROQ_API_KEY" \
         -H 'Expect:' \
         -H "Content-Type: application/json" \
@@ -424,7 +468,7 @@ clean_text() {
     fi
     curl_error="${curl_error//$GROQ_API_KEY/[redacted]}"
     ((attempts += 1))
-    if (( attempts < 2 )); then sleep 1; fi
+    if (( attempts < 2 )); then sleep 0.3; fi
   done
 
   if [[ -z "$out" ]]; then
@@ -457,7 +501,7 @@ clean_text() {
 # -------------------------------------------------------------- pipeline -----
 
 transcribe_and_insert() {
-  local wav="$1" raw text timed=0 t0=0 t_whisper=0 t_cleanup=0 t_insert=0
+  local wav="$1" upload raw text timed=0 t0=0 t_whisper=0 t_cleanup=0 t_insert=0
 
   [[ -n "$GROQ_API_KEY" ]] || fail "no API key — set GROQ_API_KEY in $CONF"
   need curl; need jq
@@ -466,15 +510,19 @@ transcribe_and_insert() {
   # Cosmetic only: fire the toast in the background so a slow notification
   # daemon never delays the upload to Groq.
   notify "Transcribing…" "sending audio to Groq" "network-transmit-receive" &
-  raw="$(transcribe "$wav")"
+  # Compress before the upload when ffmpeg exists; this shortens the wait
+  # without changing the audio the model receives.
+  upload="$(shrink_audio "$wav")"
+  raw="$(transcribe "$upload")"
   if (( timed )); then t_whisper=$(( ($(now_us) - t0) / 1000 )); fi
 
-  # Audio is never kept: drop the clip as soon as it has been transcribed.
+  # Audio is never kept: drop the clip and its compressed copy as soon as it
+  # has been transcribed.
   rm -f "$wav"
+  [[ "$upload" == "$wav" ]] || rm -f "$upload"
 
   if [[ -z "${raw//[[:space:]]/}" ]]; then
-    notify "qiro" "No speech detected" "dialog-warning"
-    return 1
+    fail "No speech detected"
   fi
 
   # Whisper reports the recognized source language in verbose_json. Only
@@ -517,23 +565,48 @@ transcribe_and_insert() {
   else
     text="$raw"
   fi
-  text="${text%$'\n'}"
+
+  # A cleanup pass that returns nothing must never swallow the dictation: fall
+  # back to the raw transcript instead of inserting an empty string.
+  if [[ -z "${text//[[:space:]]/}" ]]; then
+    text="$raw"
+  fi
+  # Drop the leading space Whisper sometimes emits and any trailing newline,
+  # so the inserted text starts exactly where the cursor is.
+  text="${text#"${text%%[![:space:]]*}"}"
+  text="${text%"${text##*[![:space:]]}"}"
 
   local stamp; stamp="$(date -Is)"
   printf '[%s] RAW: %s\n[%s] OUT: %s\n\n' \
     "$stamp" "$raw" "$stamp" "$text" >>"$HISTORY/$(date +%Y-%m).log"
 
   [[ "${QIRO_TIMING:-0}" == "1" ]] && t0="$(now_us)"
+  local inserted=0
   case "$OUTPUT" in
-    clipboard) copy_text "$text"; notify "Copied" "transcript on the clipboard" "edit-copy" ;;
-    both)      copy_text "$text"; type_text "$text" || notify "qiro" "could not type — text is on the clipboard" "dialog-warning" ;;
+    clipboard)
+      if copy_text "$text"; then
+        inserted=1
+        notify "Copied" "transcript on the clipboard" "edit-copy"
+      fi
+      ;;
+    both)
+      copy_text "$text" && inserted=1
+      type_text "$text" && inserted=1
+      ;;
     *)
-      if ! type_text "$text"; then
-        copy_text "$text"
+      if type_text "$text"; then
+        inserted=1
+      elif copy_text "$text"; then
+        inserted=1
         notify "qiro" "could not type — text copied to clipboard instead" "dialog-warning"
       fi
       ;;
   esac
+  # Never finish silently: if nothing reached the screen or the clipboard,
+  # report it so the widget shows an error instead of a fake success.
+  if (( inserted == 0 )); then
+    fail "could not insert the text — install wtype or ydotool"
+  fi
 
   if (( timed )); then
     t_insert=$(( ($(now_us) - t0) / 1000 ))
