@@ -448,9 +448,11 @@ clean_text() {
         ]
       }')"
 
-  local out="" http_code curl_error="" attempts=0
-  while (( attempts < 2 )); do
-    if resp="$(curl -sS --connect-timeout 4 --max-time 12 -w $'\n%{http_code}' "$API_BASE/chat/completions" \
+  local out="" http_code curl_error="" attempts=0 retry_after=0.3
+  # A generous read timeout: the text pass is one round trip, and cutting it
+  # short dropped the whole dictation on a slow reply.
+  while (( attempts < 3 )); do
+    if resp="$(curl -sS --connect-timeout 4 --max-time 20 -w $'\n%{http_code}' "$API_BASE/chat/completions" \
         -H "Authorization: Bearer $GROQ_API_KEY" \
         -H 'Expect:' \
         -H "Content-Type: application/json" \
@@ -467,8 +469,15 @@ clean_text() {
       curl_error="${resp//$GROQ_API_KEY/[redacted]}"
     fi
     curl_error="${curl_error//$GROQ_API_KEY/[redacted]}"
+    # A free-tier burst answers 429; retrying 0.3 s later just burned every
+    # attempt and dropped the dictation, so wait long enough to clear it.
+    if [[ "$http_code" == "429" || "$http_code" =~ ^5 ]]; then
+      retry_after=1.5
+    else
+      retry_after=0.3
+    fi
     ((attempts += 1))
-    if (( attempts < 2 )); then sleep 0.3; fi
+    if (( attempts < 3 )); then sleep "$retry_after"; fi
   done
 
   if [[ -z "$out" ]]; then
@@ -501,7 +510,7 @@ clean_text() {
 # -------------------------------------------------------------- pipeline -----
 
 transcribe_and_insert() {
-  local wav="$1" upload raw text timed=0 t0=0 t_whisper=0 t_cleanup=0 t_insert=0
+  local wav="$1" upload raw text trc=0 timed=0 t0=0 t_whisper=0 t_cleanup=0 t_insert=0
 
   [[ -n "$GROQ_API_KEY" ]] || fail "no API key — set GROQ_API_KEY in $CONF"
   need curl; need jq
@@ -513,13 +522,21 @@ transcribe_and_insert() {
   # Compress before the upload when ffmpeg exists; this shortens the wait
   # without changing the audio the model receives.
   upload="$(shrink_audio "$wav")"
-  raw="$(transcribe "$upload")"
+  raw="$(transcribe "$upload")" || trc=$?
   if (( timed )); then t_whisper=$(( ($(now_us) - t0) / 1000 )); fi
 
   # Audio is never kept: drop the clip and its compressed copy as soon as it
   # has been transcribed.
   rm -f "$wav"
   [[ "$upload" == "$wav" ]] || rm -f "$upload"
+
+  # transcribe() runs in a subshell, so its own fail() only ends that subshell.
+  # Report the reason it recorded instead of blaming a silent microphone.
+  if (( trc != 0 )); then
+    local why
+    why="$(cat "$STATE/last_error" 2>/dev/null || true)"
+    fail "${why:-could not transcribe the audio}"
+  fi
 
   if [[ -z "${raw//[[:space:]]/}" ]]; then
     fail "No speech detected"
@@ -555,8 +572,18 @@ transcribe_and_insert() {
   if (( run_cleanup )); then
     [[ "${QIRO_TIMING:-0}" == "1" ]] && t0="$(now_us)"
     if ! text="$(clean_text "$raw")"; then
-      notify "qiro" "Translation failed — please try again" "dialog-error"
-      return 1
+      # English speech needs no translation, so a failed polish pass must not
+      # cost the dictation: insert what was recognized and note the miss.
+      case "${source_language,,}" in
+        english|eng|en)
+          text="$raw"
+          error_note "cleanup unavailable — inserted the transcript as spoken"
+          ;;
+        *)
+          notify "qiro" "Translation failed — please try again" "dialog-error"
+          return 1
+          ;;
+      esac
     fi
     if (( timed )); then t_cleanup=$(( ($(now_us) - t0) / 1000 )); fi
     if [[ "$CLEANUP_LEVEL" == "light" && "$MODE" == "transcribe" ]]; then
@@ -594,7 +621,9 @@ transcribe_and_insert() {
       type_text "$text" && inserted=1
       ;;
     *)
-      if type_text "$text"; then
+      # Retry once after a short settle: typing immediately after the widget
+      # press could hit a compositor that had not moved focus back yet.
+      if type_text "$text" || { sleep 0.12; type_text "$text"; }; then
         inserted=1
       elif copy_text "$text"; then
         inserted=1
@@ -605,7 +634,7 @@ transcribe_and_insert() {
   # Never finish silently: if nothing reached the screen or the clipboard,
   # report it so the widget shows an error instead of a fake success.
   if (( inserted == 0 )); then
-    fail "could not insert the text — install wtype or ydotool"
+    fail "could not insert the text — install wtype, ydotool or wl-clipboard"
   fi
 
   if (( timed )); then

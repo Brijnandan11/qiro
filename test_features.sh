@@ -421,6 +421,67 @@ check "clean English translation-mode take completes" 1 "$(grep -c 'RC=0' "$TMP/
 check "clean English translation-mode take skips chat pass" 0 "$(grep -c '/chat/completions' "$TMP/capture")" 0
 
 # ===========================================================================
+# A failed request must name the real reason. transcribe() runs in a command
+# substitution, so its exit status used to be lost and every failure surfaced
+# as "No speech detected", which sent the user looking at the microphone.
+section "pipeline — failure reporting"
+FAILENV="$TMP/run-fail"
+mkdir -p "$FAILENV"
+head -c 40000 /dev/zero >"$FAILENV/take.wav"
+t0="$EPOCHREALTIME"
+(
+  export PATH="$TMP/bin:$PATH"
+  export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+  export XDG_RUNTIME_DIR="$FAILENV"
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 MODE=transcribe CLEANUP_LEVEL=none
+  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=1
+  # shellcheck disable=SC1091
+  source "$APPDIR/bin/qiro" --version >/dev/null
+  set +u
+  MODE=transcribe CLEANUP_LEVEL=none
+  # fail() exits the shell, so isolate the call to read its status.
+  ( transcribe_and_insert "$FAILENV/take.wav" >/dev/null 2>&1 )
+  printf 'RC=%s\n' "$?"
+  printf 'LAST=%s\n' "$(cat "$STATE/last_error" 2>/dev/null)"
+) >"$TMP/fail.out" 2>&1
+ms="$(ms_since "$t0")"
+check "failed transcription exits non-zero" 1 "$(grep -c 'RC=1' "$TMP/fail.out")" "$ms"
+grep -q 'LAST=network error contacting Groq' "$TMP/fail.out"
+check "failed transcription reports the real reason" 0 "$?" 0
+grep -q 'No speech detected' "$TMP/fail.out"
+check "failed transcription does not claim silence" 1 "$?" 0
+if [[ -e "$FAILENV/take.wav" ]]; then kept=left; else kept=gone; fi
+check "failed take is not kept on disk" "gone" "$kept" 0
+
+# English speech needs no translation, so a failed cleanup pass must still
+# insert what was recognized instead of reporting an error and typing nothing.
+section "pipeline — English cleanup failure keeps the text"
+PIPENV5="$TMP/run-pipeline-cleanupfail"
+mkdir -p "$PIPENV5"
+: >"$STUB_TYPED"
+t0="$EPOCHREALTIME"
+(
+  export PATH="$TMP/bin:$PATH"
+  export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+  export XDG_RUNTIME_DIR="$PIPENV5"
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 MODE=translate CLEANUP_LEVEL=light CLEANUP_ALWAYS=1
+  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0 STUB_FAIL_CHAT=1 STUB_LANGUAGE=English STUB_TEXT='Hello world.'
+  # shellcheck disable=SC1091
+  source "$APPDIR/bin/qiro" --version >/dev/null
+  set +u
+  MODE=translate CLEANUP_LEVEL=light CLEANUP_ALWAYS=1
+  start_recording >/dev/null 2>&1
+  printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
+  stop_recording >/dev/null 2>&1
+  printf 'RC=%s\n' "$?"
+) >"$TMP/pipeline5.out" 2>&1
+ms="$(ms_since "$t0")"
+export STUB_FAIL_CHAT=0
+check "English take survives a failed cleanup pass" 1 "$(grep -c 'RC=0' "$TMP/pipeline5.out")" "$ms"
+grep -q '^Hello world\.$' "$STUB_TYPED" 2>/dev/null
+check "raw transcript is inserted when cleanup fails" 0 "$?" 0
+
+# ===========================================================================
 printf '\n== SUMMARY ==\n'
 printf '  passed: %d\n  failed: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
