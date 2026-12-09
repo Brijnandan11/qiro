@@ -482,6 +482,52 @@ grep -q '^Hello world\.$' "$STUB_TYPED" 2>/dev/null
 check "raw transcript is inserted when cleanup fails" 0 "$?" 0
 
 # ===========================================================================
+# A retraction the model leaves in place must not reach the screen verbatim.
+section "local_correction() — spoken retractions"
+t0="$EPOCHREALTIME"
+got="$(local_correction "I want to make a backend application no no a real-time transcription application")"
+ms="$(ms_since "$t0")"
+check "collapses 'a X no no a Y'" "I want to make a real-time transcription application" "$got" "$ms"
+t0="$EPOCHREALTIME"; got="$(local_correction "my age is 25 no, 26")"; ms="$(ms_since "$t0")"
+check "collapses a retracted number" "my age is 26" "$got" "$ms"
+t0="$EPOCHREALTIME"; got="$(local_correction "the meeting is at 3 no 4 pm")"; ms="$(ms_since "$t0")"
+check "collapses a retracted time" "the meeting is at 4 pm" "$got" "$ms"
+t0="$EPOCHREALTIME"; got="$(local_correction "I want the red one no no the blue one")"; ms="$(ms_since "$t0")"
+check "collapses a retracted determiner phrase" "I want the blue one" "$got" "$ms"
+t0="$EPOCHREALTIME"; got="$(local_correction "Send the report to Ines tomorrow.")"; ms="$(ms_since "$t0")"
+check "clean sentence is left alone" "Send the report to Ines tomorrow." "$got" "$ms"
+# Only a quantity was retracted; the model has to decide, so keep the phrase.
+t0="$EPOCHREALTIME"; got="$(local_correction "book a table for two no wait for four")"; ms="$(ms_since "$t0")"
+check "ambiguous retraction is left for the model" "book a table for two no wait for four" "$got" "$ms"
+
+# The correction is applied on the way out, even with cleanup disabled.
+section "pipeline — retraction is never typed verbatim"
+PIPENV6="$TMP/run-pipeline-retract"
+mkdir -p "$PIPENV6"
+: >"$STUB_TYPED"
+t0="$EPOCHREALTIME"
+(
+  export PATH="$TMP/bin:$PATH"
+  export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+  export XDG_RUNTIME_DIR="$PIPENV6"
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 MODE=transcribe CLEANUP_LEVEL=none
+  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0 STUB_FAIL_CHAT=0
+  export STUB_TEXT="I want to make a backend application no no a real-time transcription application"
+  # shellcheck disable=SC1091
+  source "$APPDIR/bin/qiro" --version >/dev/null
+  set +u
+  MODE=transcribe CLEANUP_LEVEL=none
+  start_recording >/dev/null 2>&1
+  printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
+  stop_recording >/dev/null 2>&1
+  printf 'RC=%s\n' "$?"
+) >"$TMP/pipeline6.out" 2>&1
+ms="$(ms_since "$t0")"
+check "retraction take completes" 1 "$(grep -c 'RC=0' "$TMP/pipeline6.out")" "$ms"
+grep -q '^I want to make a real-time transcription application$' "$STUB_TYPED" 2>/dev/null
+check "retracted phrase is not typed" 0 "$?" 0
+
+# ===========================================================================
 printf '\n== SUMMARY ==\n'
 printf '  passed: %d\n  failed: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then

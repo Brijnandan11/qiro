@@ -409,6 +409,27 @@ needs_cleanup() {
   return 1
 }
 
+# Deterministic safety net for spoken retractions. The cleanup model usually
+# resolves "... a backend app no no a transcription app", but when the marker
+# survives the pass the retraction gets typed verbatim, so the two common
+# shapes are collapsed here: the retracted phrase shares the replacement's
+# determiner ("a X no no a Y" -> "a Y") and a number retracted by another
+# number ("25 no, 26" -> "26"). Anything else is left for the model.
+local_correction() {
+  local t="$1"
+  printf '%s' "$t" | grep -Eqi \
+    '(no[[:space:]]*,?[[:space:]]*no|no[[:space:]]+wait|make that|i meant|scratch that|or rather|let me rephrase|[0-9][[:space:]]*,?[[:space:]]*no)' \
+    || { printf '%s' "$t"; return 0; }
+  # The rejected phrase is dropped, but only when the replacement starts with
+  # its own determiner: "a backend app no no a transcription app" collapses,
+  # while "a table for two no wait for four" is left for the model, which can
+  # see that only the quantity was retracted.
+  printf '%s' "$t" | sed -E \
+    -e 's/[[:space:]](a|an|the|my|your|our|their|his|her|this|that|these|those)[[:space:]][^,.;!?]*[[:space:]]+(no[[:space:]]*,?[[:space:]]*no|no[[:space:]]+wait|make that|i meant|scratch that|or rather|let me rephrase)[[:space:]]*,?[[:space:]]*((a|an|the|my|your|our|their|his|her|this|that|these|those)[[:space:]])/ \3/Ig' \
+    -e 's/[[:space:]][0-9]+[[:space:]]+no[[:space:]]*,?[[:space:]]*([0-9])/ \1/g' \
+    -e 's/[[:space:]]{2,}/ /g'
+}
+
 clean_text() {
   local raw="$1"
   if [[ "$MODE" != "translate" && "$CLEANUP_LEVEL" == "none" ]]; then
@@ -598,6 +619,8 @@ transcribe_and_insert() {
   if [[ -z "${text//[[:space:]]/}" ]]; then
     text="$raw"
   fi
+  # A retraction the cleanup pass left in place must never be typed verbatim.
+  text="$(local_correction "$text")"
   # Drop the leading space Whisper sometimes emits and any trailing newline,
   # so the inserted text starts exactly where the cursor is.
   text="${text#"${text%%[![:space:]]*}"}"
