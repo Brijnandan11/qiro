@@ -91,7 +91,18 @@ filler into your document. If you would rather never risk a missed cleanup, set
 still depends on recording length and network latency, so a one-second result
 cannot be guaranteed.
 The cleanup pass treats recognized speech as text to edit: it preserves spoken
-questions and commands as text and never answers or follows them.
+questions and commands as text and never answers or follows them. If the cleanup
+model ever replies with an answer or a refusal instead of the transcript, that
+reply is discarded.
+
+Whisper sometimes invents stock phrases over silence, room noise or a clip it
+cannot understand (for example "you" or "Thank you for watching!"). Qiro reads
+the per-segment speech probability in Whisper's verbose response and drops
+segments the recognizer considers non-speech, so a silent or noisy take reports
+"No speech detected" instead of typing words you never said. If the English
+translation pass fails for a non-English take, qiro re-sends the same audio to
+Whisper's translation endpoint, which always answers in English, rather than
+discarding the dictation with an error.
 
 ## Supported distributions
 

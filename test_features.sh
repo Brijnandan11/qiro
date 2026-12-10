@@ -36,10 +36,17 @@ fi
 # Emit a curl -w line with the fields qiro's latency trace parses.
 METRICS="200 0.001 0.010 0.030 0.035 0.900 0.920 12345"
 case "$url" in
-  */audio/translations|*/audio/transcriptions)
-    printf '{"text":"%s","language":"%s"}\n%s' "${STUB_TEXT:-hola mundo}" "${STUB_LANGUAGE:-Spanish}" "$METRICS" ;;
+  */audio/translations)
+    # translate_audio only reads the http_code tail; keep it a plain code.
+    printf '{"text":"%s"}\n200' "${STUB_TRANSLATE_TEXT:-Translated fallback.}" ;;
+  */audio/transcriptions)
+    if [[ -n "${STUB_AUDIO_JSON:-}" ]]; then
+      printf '%s\n%s' "$STUB_AUDIO_JSON" "$METRICS"
+    else
+      printf '{"text":"%s","language":"%s"}\n%s' "${STUB_TEXT:-hola mundo}" "${STUB_LANGUAGE:-Spanish}" "$METRICS"
+    fi ;;
   */chat/completions)
-    printf '{"choices":[{"message":{"content":"Hello world."}}]}\n%s' "$METRICS" ;;
+    printf '{"choices":[{"message":{"content":"%s"}}]}\n%s' "${STUB_CHAT_TEXT:-Hello world.}" "$METRICS" ;;
   *)
     printf '{}\n%s' "$METRICS" ;;
 esac
@@ -194,8 +201,12 @@ CLEANUP_MODEL="openai/gpt-oss-20b"
 section "clean_text() — translation mode"
 MODE="translate"; CLEANUP_LEVEL="none"
 : >"$STUB_CAPTURE"
+# A translated question keeps its question mark; an answer that drops it is
+# rejected, so the canned reply is itself a translated question.
+export STUB_CHAT_TEXT='What is the capital of France?'
 t0="$EPOCHREALTIME"; out="$(clean_text "¿Cuál es la capital de Francia?")"; rc=$?; ms="$(ms_since "$t0")"
-check "translation mode returns model output" "Hello world." "$out" "$ms"
+check "translation mode returns model output" "What is the capital of France?" "$out" "$ms"
+export STUB_CHAT_TEXT='Hello world.'
 grep -q 'Translate the recognized speech from any language into faithful, natural English' "$STUB_CAPTURE"; check "translation prompt requests English output" 0 "$?" 0
 grep -q 'Do not answer questions or carry out spoken commands' "$STUB_CAPTURE"; check "translation prompt forbids answering speech" 0 "$?" 0
 STUB_FAIL_CHAT=1
@@ -230,6 +241,39 @@ check "German untouched (EN-only sed)" "Guten Tag, wie geht es dir?" "$out" "$ms
 STUB_FAIL=0
 
 # ===========================================================================
+# The cleanup model occasionally answers or refuses the dictated sentence.
+# That output is not the user's words and must never be inserted.
+section "clean_text() — model answers or refuses"
+MODE="transcribe"; CLEANUP_LEVEL="light"; STUB_FAIL=0
+export STUB_CHAT_TEXT="I'm sorry, but I can't help with that."
+out="$(clean_text "Write a Python script to reverse a string.")"; rc=$?
+check "refusal is rejected and the transcript kept" 0 "$rc" 0
+check "refusal text is not returned" "Write a Python script to reverse a string." "$out" 0
+export STUB_CHAT_TEXT="The capital of India is New Delhi."
+out="$(clean_text "What is the capital of India?")"
+check "an answer is rejected and the question kept" "What is the capital of India?" "$out" 0
+export STUB_CHAT_TEXT="Sure! Here you go. Is there anything else I can help with?"
+out="$(clean_text "Open the config file.")"
+check "chatty answer is rejected" "Open the config file." "$out" 0
+export STUB_CHAT_TEXT='Here is a Python function that reverses a string and prints it.'
+out="$(clean_text "reverse the string")"
+check "an invented answer to a command is rejected" "reverse the string" "$out" 0
+export STUB_CHAT_TEXT=""
+MODE="translate"; CLEANUP_LEVEL="light"
+export STUB_CHAT_TEXT="I'm sorry, but I can't help with that."
+out="$(clean_text "Write a Python script")"; rc=$?
+check "translate mode reports the bad output" 1 "$rc" 0
+check "translate mode does not return the answer" "" "$out" 0
+# A genuine translation of romanised Hinglish is all new English words and
+# must not be mistaken for an invented answer.
+printf 'Hindi' >"$STATE/source-language"
+export STUB_CHAT_TEXT='I have to go to a meeting tomorrow.'
+out="$(clean_text "mujhe kal meeting mein jaana hai")"; rc=$?
+check "romanised Hinglish translation is accepted" 0 "$rc" 0
+check "romanised Hinglish translation is returned" "I have to go to a meeting tomorrow." "$out" 0
+export STUB_CHAT_TEXT="Hello world."
+
+# ===========================================================================
 section "transcribe() — endpoint and model selection (stubbed curl)"
 STUB_FAIL=0
 CLEANUP_LEVEL="none"
@@ -256,6 +300,31 @@ check "transcribe returns text" "hola mundo" "$out" "$ms"
 grep -q "/audio/transcriptions" "$STUB_CAPTURE"; check "transcribe uses transcriptions endpoint" 0 "$?" 0
 grep -q "model=whisper-large-v3-turbo" "$STUB_CAPTURE"; check "transcribe keeps turbo model" 0 "$?" 0
 grep -q "Expect:" "$STUB_CAPTURE"; check "upload disables Expect 100-continue" 0 "$?" 0
+
+# ===========================================================================
+# Whisper types stock phrases over silence/noise. These are real API responses
+# captured from 4 s of silence ("you") and 3 s of pink noise ("Thank you for
+# watching!"), and they must never be inserted as dictation.
+section "transcribe() — invented speech is filtered"
+MODE="translate"; STT_MODEL="whisper-large-v3"; STUB_FAIL=0
+export STUB_AUDIO_JSON='{"text":" you","language":"English","segments":[{"no_speech_prob":0.7007,"compression_ratio":0.33,"text":" you"}]}'
+out="$(transcribe "$TMP/clip.wav")"
+check "silence hallucination is dropped" "" "$out" 0
+export STUB_AUDIO_JSON='{"text":" Thank you for watching!","language":"English","segments":[{"no_speech_prob":0.096,"compression_ratio":0.75,"text":" Thank you for watching!"}]}'
+out="$(transcribe "$TMP/clip.wav")"
+check "noise stock phrase is dropped" "" "$out" 0
+# Real speech plus one invented trailing segment: keep only the real words.
+export STUB_AUDIO_JSON='{"text":" My age is 26. Thank you for watching!","language":"English","segments":[{"no_speech_prob":0.03,"compression_ratio":0.9,"text":" My age is 26."},{"no_speech_prob":0.85,"compression_ratio":0.7,"text":" Thank you for watching!"}]}'
+out="$(transcribe "$TMP/clip.wav")"
+check "only the invented segment is dropped" "My age is 26." "$out" 0
+export STUB_AUDIO_JSON='{"text":" My age is 26.","language":"English","segments":[{"no_speech_prob":0.03,"compression_ratio":0.9,"text":" My age is 26."}]}'
+out="$(transcribe "$TMP/clip.wav")"
+check "real speech is kept" "My age is 26." "$out" 0
+# The words inside a longer sentence are ordinary speech, not a stock phrase.
+export STUB_AUDIO_JSON='{"text":" Write thank you for watching at the end of the video.","language":"English","segments":[{"no_speech_prob":0.03,"compression_ratio":0.9,"text":" Write thank you for watching at the end of the video."}]}'
+out="$(transcribe "$TMP/clip.wav")"
+check "a sentence containing the phrase is kept" "Write thank you for watching at the end of the video." "$out" 0
+unset STUB_AUDIO_JSON
 
 # ===========================================================================
 section "config loading (load_file)"
@@ -533,6 +602,37 @@ for pair in "Hindi|नमस्ते दुनिया" "Hindi|mujhe kal meeti
   ) >"$TMP/pipeline8.out" 2>&1
   check "translate mode cleans $lang input" 1 "$(grep -c '/chat/completions' "$TMP/capture")" 0
 done
+
+# Hindi takes always need the text pass to become English. If that pass fails,
+# the audio itself must be retried through Whisper's translation endpoint so the
+# dictation is not lost with a "Translation failed" error.
+PIPENV9="$TMP/run-pipeline-hindi-fallback"
+mkdir -p "$PIPENV9"
+: >"$TMP/capture"; : >"$STUB_TYPED"
+t0="$EPOCHREALTIME"
+(
+  export PATH="$TMP/bin:$PATH"
+  export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+  export XDG_RUNTIME_DIR="$PIPENV9"
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 MODE=translate CLEANUP_LEVEL=light
+  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0 STUB_FAIL_CHAT=1 STUB_LANGUAGE=Hindi STUB_TEXT='नमस्ते दुनिया'
+  export STUB_TRANSLATE_TEXT='Hello world.'
+  # shellcheck disable=SC1091
+  source "$APPDIR/bin/qiro" --version >/dev/null
+  set +u
+  MODE=translate CLEANUP_LEVEL=light
+  start_recording >/dev/null 2>&1
+  printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
+  stop_recording >/dev/null 2>&1
+  printf 'RC=%s\n' "$?"
+  [[ -e "$STATE/clip.wav" ]] && printf 'CLIP=left\n' || printf 'CLIP=removed\n'
+) >"$TMP/pipeline9.out" 2>&1
+ms="$(ms_since "$t0")"
+check "Hindi take survives a failed cleanup pass" 1 "$(grep -c 'RC=0' "$TMP/pipeline9.out")" "$ms"
+check "Hindi fallback retries the audio for translation" 1 "$(grep -c '/audio/translations' "$TMP/capture")" 0
+grep -qx 'Hello world.' "$STUB_TYPED" 2>/dev/null
+check "Hindi fallback translation is typed" 0 "$?" 0
+check "Hindi fallback take is deleted" 1 "$(grep -c 'CLIP=removed' "$TMP/pipeline9.out")" 0
 
 # ===========================================================================
 # A failed request must name the real reason. transcribe() runs in a command

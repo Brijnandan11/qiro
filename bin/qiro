@@ -364,8 +364,28 @@ stop_recording() {
 
 # ------------------------------------------------------------- cloud ---------
 
+# Whisper's well-known filler output when it is fed silence, room noise or a
+# clip it cannot understand. Matched against the whole transcript only, so a
+# sentence that merely mentions one of these is kept.
+is_hallucination() {
+  local t="${1,,}" 
+  t="$(printf '%s' "$t" | sed -E 's/[^[:alnum:][:space:]]/ /g; s/[[:space:]]+/ /g; s/^ //; s/ $//')"
+  case "$t" in
+    "you"|"thank you"|"thank you for watching"|"thanks for watching"|\
+    "thank you so much for watching"|"please subscribe"|"like and subscribe"|\
+    "subscribe to my channel"|"please subscribe to my channel"|\
+    "subtitles by the amara org community"|\
+    "amara org"|"www amara org") return 0 ;;
+  esac
+  return 1
+}
+
 transcribe() {
-  local wav="$1" endpoint model response_format=json t0 t1
+  # verbose_json is always requested: besides the text it carries per-segment
+  # no_speech_prob, which is what lets us drop Whisper's invented sentences
+  # over silence or background noise (see the filter at the end of this
+  # function). The recognised text itself is identical to the json format.
+  local wav="$1" endpoint model response_format=verbose_json t0 t1
   local language_arg=()
   trace_log "transcribe" "start" "wav=$wav mode=$MODE model=$STT_MODEL"
 
@@ -442,8 +462,77 @@ transcribe() {
     printf '%s' "$(printf '%s' "$resp" | jq -r '.language // empty')" >"$STATE/source-language"
   fi
 
-  trace_log "transcribe" "end" "success=true"
-  printf '%s' "$resp" | jq -r '.text // empty'
+  # Whisper invents stock text over silence and noise. Real dictation was
+  # reproduced as "you" (4 s of silence) and "Thank you for watching!" (pink
+  # noise), and both used to be typed as if the user had said them. The model
+  # reports its own doubt per segment, so require a segment to look like speech
+  # before keeping it. A loop/repetition segment (compression_ratio > 2.4) is
+  # discarded for the same reason: it is decoder failure, not dictation.
+  local text seg_count kept_count
+  seg_count="$(printf '%s' "$resp" | jq -r '.segments // [] | length' 2>/dev/null)"
+  kept_count="$(printf '%s' "$resp" | jq -r '
+    [ .segments[]?
+      | select((.no_speech_prob // 0) < 0.6)
+      | select((.compression_ratio // 0) < 2.4) ] | length' 2>/dev/null)"
+  if [[ "${seg_count:-0}" != "0" && "${kept_count:-0}" != "${seg_count:-0}" ]]; then
+    # Some segments were rejected, so rebuild the text from the survivors.
+    # Segment texts keep their own leading spaces, which is also correct for
+    # scripts written without word spaces.
+    text="$(printf '%s' "$resp" | jq -r '
+      [ .segments[]?
+        | select((.no_speech_prob // 0) < 0.6)
+        | select((.compression_ratio // 0) < 2.4)
+        | .text ] | join("")' 2>/dev/null)"
+  else
+    text="$(printf '%s' "$resp" | jq -r '.text // empty' 2>/dev/null)"
+  fi
+  text="${text#"${text%%[![:space:]]*}"}"
+  text="${text%"${text##*[![:space:]]}"}"
+  # A whole transcript that is only a known decoder stock phrase is silence or
+  # noise, not speech. This is matched exactly so ordinary dictation that
+  # happens to contain the words is never discarded.
+  if is_hallucination "$text"; then
+    trace_log "transcribe" "hallucination" "filtered=true text=$text"
+    text=""
+  fi
+
+  local filtered=false
+  [[ "${seg_count:-0}" != "0" && "${kept_count:-0}" != "${seg_count:-0}" ]] && filtered=true
+  trace_log "transcribe" "end" "success=true segments=$seg_count kept=$kept_count filtered=$filtered"
+  printf '%s' "$text"
+}
+
+# English translation straight from Whisper, used only when the text model
+# cannot return usable English. Its wording is rougher than the text pass, but
+# it always speaks English and it cannot answer the user. Required for Hindi
+# and other non-English takes, which always need a second step in translate
+# mode, so a single failed chat request must not lose the dictation.
+translate_audio() {
+  local wav="$1" resp code text
+  trace_log "translate_audio" "start" "wav=$wav"
+  resp="$(curl -sS --connect-timeout 10 --max-time 60 \
+      -w $'\n%{http_code}' "$API_BASE/audio/translations" \
+      -H "Authorization: Bearer $GROQ_API_KEY" \
+      -H 'Expect:' \
+      -F "file=@$wav" \
+      -F "model=whisper-large-v3" \
+      -F "response_format=json" \
+      -F "temperature=0" 2>&1)" || {
+    trace_log "translate_audio" "error" "curl_failed=true"
+    return 1
+  }
+  code="${resp##*$'\n'}"
+  resp="${resp%$'\n'*}"
+  if [[ ! "$code" =~ ^2[0-9][0-9]$ ]]; then
+    trace_log "translate_audio" "error" "http_code=$code"
+    return 1
+  fi
+  text="$(printf '%s' "$resp" | jq -r '.text // empty' 2>/dev/null)"
+  text="${text#"${text%%[![:space:]]*}"}"
+  text="${text%"${text##*[![:space:]]}"}"
+  [[ -n "${text//[[:space:]]/}" ]] || { trace_log "translate_audio" "error" "reason=empty"; return 1; }
+  trace_log "translate_audio" "end" "out_len=${#text}"
+  printf '%s' "$text"
 }
 
 cleanup_prompt() {
@@ -535,6 +624,52 @@ local_correction() {
     -e 's/[[:space:]]{2,}/ /g'
 }
 
+# The cleanup model is a text model, so even with a strict prompt it can slip
+# into answering the dictated sentence ("I'm sorry, but I can't help with
+# that.") or into refusing it. Such output is never the user's words; reject it
+# and let the caller fall back to the transcript or a direct translation.
+cleanup_output_is_usable() {
+  local out="$1" raw="$2" t rt src same_lang=0
+  t="${out,,}"
+  t="${t#"${t%%[![:space:]]*}"}"
+  printf '%s' "$t" | grep -Eiq \
+    "^(i[[:space:]]*(’m|'m|m|am)[[:space:]]+sorry|sorry[,!.]|i[[:space:]]+can(no|’|')?t|i[[:space:]]+cannot|i[[:space:]]+am[[:space:]]+unable|i[[:space:]]+am[[:space:]]+not[[:space:]]+able|as an ai|as a language model|i[[:space:]]+won.t[[:space:]]+be[[:space:]]+able)" \
+    && return 1
+  printf '%s' "$t" | grep -Eiq \
+    '(is there anything else|let me know if (you|there)|hope this helps|feel free to ask)' \
+    && return 1
+  # A repeated copy of the instruction itself is a model failure, not text.
+  [[ "$t" == *"automatic speech recognition transcript"* ]] && return 1
+  # A dictated question must stay a question: an answer drops the "?".
+  [[ "$raw" == *"?"* && "$out" != *"?"* ]] && return 1
+  # Wording can be cleaned up, but content must come from the speaker. This is
+  # only meaningful when the output should be in the same language as the
+  # input; a real translation necessarily contains new words.
+  src="$(tr '[:upper:]' '[:lower:]' <"$STATE/source-language" 2>/dev/null || true)"
+  [[ "$MODE" != "translate" ]] && same_lang=1
+  case "$src" in english|eng|en) same_lang=1 ;; esac
+  # Non-ASCII input is another language/script, so skip the English check.
+  if (( same_lang )) && ! printf '%s' "$raw" | LC_ALL=C grep -q '[^ -~]'; then
+    rt="${raw,,}"
+    local -a rw=() ow=()
+    local -A seen=()
+    local w raw_n=0 new_n=0
+    read -r -a rw <<<"$(printf '%s' "$rt" | tr -cs 'a-z0-9' ' ')"
+    read -r -a ow <<<"$(printf '%s' "${out,,}" | tr -cs 'a-z0-9' ' ')"
+    for w in "${rw[@]}"; do
+      if (( ${#w} >= 4 )); then seen[$w]=1; raw_n=$((raw_n + 1)); fi
+    done
+    for w in "${ow[@]}"; do
+      (( ${#w} >= 4 )) || continue
+      [[ -n "${seen[$w]:-}" ]] || new_n=$((new_n + 1))
+    done
+    # Three invented content words, or a third of a short sentence, is an answer.
+    if (( new_n >= 3 )); then return 1; fi
+    if (( new_n >= 1 && raw_n >= 3 && new_n * 3 >= raw_n )); then return 1; fi
+  fi
+  return 0
+}
+
 clean_text() {
   local raw="$1" t0 t1
   trace_log "clean_text" "start" "mode=$MODE level=$CLEANUP_LEVEL raw_len=${#raw}"
@@ -624,6 +759,13 @@ clean_text() {
     if (( attempts < 3 )); then sleep "$retry_after"; fi
   done
 
+  if [[ -n "$out" ]] && ! cleanup_output_is_usable "$out" "$raw"; then
+    trace_log "clean_text" "rejected" "reason=model_answered_instead_of_transcribing"
+    say "cleanup returned an answer instead of the transcript; keeping the text as spoken"
+    out=""
+    curl_error="cleanup returned an answer"
+  fi
+
   if [[ -z "$out" ]]; then
     trace_log "clean_text" "fallback" "curl_error=$curl_error"
     say "cleanup unavailable${curl_error:+ ($curl_error)}; applying local cleanup"
@@ -677,20 +819,23 @@ transcribe_and_insert() {
   raw="$(transcribe "$upload")" || trc=$?
   t_whisper=$(( ($(now_us) - t0) / 1000 ))
 
-  trace_log "pipeline" "cleanup_files" "wav=$wav upload=$upload"
+  # Keep the audio until cleanup has finished: when the cleanup model fails on
+  # a Hindi (or other non-English) take, the same file is re-sent to Whisper's
+  # translate endpoint so the dictation is not lost.
   local -a doomed=("$wav")
   [[ "$upload" == "$wav" ]] || doomed+=("$upload")
-  rm -f "${doomed[@]}"
 
   if (( trc != 0 )); then
     local why
     why="$(cat "$STATE/last_error" 2>/dev/null || true)"
     trace_log "pipeline" "transcribe_failed" "trc=$trc why=$why"
+    rm -f "${doomed[@]}"
     fail "${why:-could not transcribe the audio}"
   fi
 
   if [[ -z "${raw//[[:space:]]/}" ]]; then
     trace_log "pipeline" "no_speech" "raw='$raw'"
+    rm -f "${doomed[@]}"
     fail "No speech detected"
   fi
 
@@ -738,8 +883,15 @@ transcribe_and_insert() {
           error_note "cleanup unavailable — inserted the transcript as spoken"
           ;;
         *)
-          notify "qiro" "Translation failed — please try again" "dialog-error"
-          return 1
+          # Hindi and every other non-English take need this pass to become
+          # English. Retry the audio itself instead of dropping the take.
+          if text="$(translate_audio "$upload")"; then
+            error_note "cleanup unavailable — inserted a direct translation"
+          else
+            rm -f "${doomed[@]}"
+            notify "qiro" "Translation failed — please try again" "dialog-error"
+            return 1
+          fi
           ;;
       esac
     fi
@@ -750,6 +902,8 @@ transcribe_and_insert() {
   else
     text="$raw"
   fi
+
+  rm -f "${doomed[@]}"
 
   if [[ -z "${text//[[:space:]]/}" ]]; then
     text="$raw"
