@@ -62,8 +62,10 @@ qiro status        # recording | idle
 | `GROQ_API_KEY` | — | required, free |
 | `MODE` | `translate` | Any language → English; set `transcribe` to keep the source language |
 | `STT_MODEL` | `whisper-large-v3` | Used for multilingual translation-mode recognition; turbo is available in transcription mode |
+| `QIRO_STT_MODEL` | `whisper-large-v3` | Environment override for `STT_MODEL`; the default is unchanged |
 | `LANGUAGE` | `en` | Language hint for transcription mode; set empty to auto-detect |
 | `CLEANUP_MODEL` | `openai/gpt-oss-20b` | any Groq chat model |
+| `CLEANUP_REASONING` | `low` | `low`/`medium`/`high` reasoning effort for gpt-oss cleanup; `medium` restores the provider default |
 | `CLEANUP_LEVEL` | `light` | `none` skips optional edits; `light` cleans disfluent transcription-mode output; `medium`/`high` always clean |
 | `CLEANUP_ALWAYS` | `0` | set to `1` to always clean English speech, at the cost of one extra round trip |
 | `MIC_SOURCE` | system default | see `pactl list short sources` |
@@ -77,7 +79,9 @@ request path. The text pass preserves dictated questions without answering them.
 `CLEANUP_LEVEL="none"` disables optional edits but keeps translation. Set
 `MODE="transcribe"` to keep the source language; this mode can use the faster
 `whisper-large-v3-turbo` model. Turbo does not support audio translation.
-In either mode, ordinary English speech skips the cleanup request; detected
+In either mode, ordinary English speech skips the cleanup request (including
+auto-detected English, which now reads the recognizer's language instead of
+always paying for the second pass); detected
 fillers, stutters, hesitations, repeated phrases, and spoken corrections use a
 second pass that also fixes grammar and punctuation while preserving unique
 details. The detector deliberately errs towards cleaning

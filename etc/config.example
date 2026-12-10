@@ -17,6 +17,10 @@ STT_MODEL="whisper-large-v3"
 # Cleanup model on Groq. openai/gpt-oss-20b is fast and on the free tier.
 CLEANUP_MODEL="openai/gpt-oss-20b"
 
+# gpt-oss reasoning effort for cleanup: low | medium | high.
+# low is faster; medium matches the provider default and previous qiro behavior.
+CLEANUP_REASONING="low"
+
 # Light cleanup adds a model request only for disfluencies in English speech.
 # Translation mode also calls the text model for non-English clips. Set to none
 # to disable optional edits while retaining translation.

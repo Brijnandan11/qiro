@@ -125,6 +125,8 @@ t0="$EPOCHREALTIME"; needs_cleanup "so like the plan is fine"; rc=$?; check "fil
 
 # Capitals and ordinary prose must still skip the pass.
 t0="$EPOCHREALTIME"; needs_cleanup "The meeting is at 3 PM."; rc=$?; check "clean prose still skips" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "The meeting is at 10 PM, no no, 12 PM."; rc=$?; check "time correction needs cleanup" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup ""; rc=$?; check "empty transcript is not sent to cleanup" 1 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "Send the report to Ines tomorrow."; rc=$?; check "name with capital I still skips" 1 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "Let me send it to you now."; rc=$?; check "'let me' is not a filler" 1 "$rc" "$(ms_since "$t0")"
 
@@ -171,6 +173,21 @@ grep -q "$API_BASE/chat/completions" "$STUB_CAPTURE"; check "posts to chat/compl
 grep -q "Expect:" "$STUB_CAPTURE"; check "cleanup disables Expect 100-continue" 0 "$?" 0
 grep -q '"model": *"openai/gpt-oss-20b"' "$STUB_CAPTURE" || grep -q 'openai/gpt-oss-20b' "$STUB_CAPTURE"
 check "sends CLEANUP_MODEL" 0 "$?" 0
+# gpt-oss defaults to medium reasoning; low cuts hidden reasoning tokens.
+grep -q '"reasoning_effort": *"low"' "$STUB_CAPTURE"
+check "default cleanup reasoning effort is low" 0 "$?" 0
+CLEANUP_REASONING="medium"
+: >"$STUB_CAPTURE"
+out="$(clean_text "um hello world")"
+grep -q '"reasoning_effort": *"medium"' "$STUB_CAPTURE"
+check "CLEANUP_REASONING=medium is honoured" 0 "$?" 0
+# Non-gpt models reject the field, so it must not be sent to them.
+CLEANUP_REASONING="low"; CLEANUP_MODEL="llama-3.1-8b-instant"
+: >"$STUB_CAPTURE"
+out="$(clean_text "um hello world")"
+grep -q 'reasoning_effort' "$STUB_CAPTURE"
+check "reasoning effort omitted for other models" 1 "$?" 0
+CLEANUP_MODEL="openai/gpt-oss-20b"
 
 # Translation mode must always run the text translation pass, including when
 # optional cleanup is disabled, and the prompt must forbid answering speech.
@@ -255,6 +272,11 @@ check "reads MODE" "transcribe" "$MODE" 0
 check "reads quoted CLEANUP_LEVEL" "light" "$CLEANUP_LEVEL" 0
 check "empty value does not overwrite" "default" "$MIC_SOURCE" 0
 check "reads OUTPUT" "clipboard" "$OUTPUT" 0
+# STT model stays whisper-large-v3 unless explicitly overridden.
+got="$(unset QIRO_STT_MODEL STT_MODEL; source ./bin/qiro --version >/dev/null; printf '%s' "$STT_MODEL")"
+check "default STT model is large-v3" "whisper-large-v3" "$got" 0
+got="$(unset STT_MODEL; export QIRO_STT_MODEL=whisper-large-v3-turbo; source ./bin/qiro --version >/dev/null; printf '%s' "$STT_MODEL")"
+check "QIRO_STT_MODEL overrides the model" "whisper-large-v3-turbo" "$got" 0
 
 # ===========================================================================
 section "CLI dispatch"
@@ -355,6 +377,10 @@ grep -q '"phase":"pipeline","event":"end".*"finalize_ms":"' "$TRACE" 2>/dev/null
 check "trace records stop -> finalize" 0 "$?" 0
 grep -q '"phase":"pipeline","event":"end".*"insert_ms":"' "$TRACE" 2>/dev/null
 check "trace records insert time" 0 "$?" 0
+grep -q '"phase":"pipeline","event":"end".*"stt_model":"whisper-large-v3-turbo"' "$TRACE" 2>/dev/null
+check "trace records the STT model" 0 "$?" 0
+grep -q '"phase":"pipeline","event":"end".*"final_visible_ms":"' "$TRACE" 2>/dev/null
+check "trace records final visible text time" 0 "$?" 0
 grep -q 'gsk_test_dummy' "$TRACE" 2>/dev/null
 check "trace never logs the API key" 1 "$?" 0
 
@@ -438,6 +464,75 @@ t0="$EPOCHREALTIME"
 ms="$(ms_since "$t0")"
 check "clean English translation-mode take completes" 1 "$(grep -c 'RC=0' "$TMP/pipeline4.out")" "$ms"
 check "clean English translation-mode take skips chat pass" 0 "$(grep -c '/chat/completions' "$TMP/capture")" 0
+
+# Auto-detect in transcription mode: the detected language decides whether a
+# clean English transcript may skip cleanup, without changing the text.
+PIPENV6="$TMP/run-pipeline-auto-en"
+mkdir -p "$PIPENV6"
+: >"$TMP/capture"
+(
+  export PATH="$TMP/bin:$PATH"
+  export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+  export XDG_RUNTIME_DIR="$PIPENV6"
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 MODE=transcribe LANGUAGE= CLEANUP_LEVEL=light
+  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0 STUB_LANGUAGE=English STUB_TEXT='Hello world.'
+  # shellcheck disable=SC1091
+  source "$APPDIR/bin/qiro" --version >/dev/null
+  set +u
+  MODE=transcribe LANGUAGE= CLEANUP_LEVEL=light
+  start_recording >/dev/null 2>&1
+  printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
+  stop_recording >/dev/null 2>&1
+  printf 'RC=%s\n' "$?"
+) >"$TMP/pipeline6.out" 2>&1
+check "auto-detect English take completes" 1 "$(grep -c 'RC=0' "$TMP/pipeline6.out")" 0
+check "auto-detect clean English skips chat pass" 0 "$(grep -c '/chat/completions' "$TMP/capture")" 0
+grep -q 'response_format=verbose_json' "$TMP/capture"
+check "auto-detect asks for language metadata" 0 "$?" 0
+
+# The same auto-detect path must not skip cleanup for non-English speech.
+PIPENV7="$TMP/run-pipeline-auto-hi"
+mkdir -p "$PIPENV7"
+: >"$TMP/capture"
+(
+  export PATH="$TMP/bin:$PATH"
+  export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+  export XDG_RUNTIME_DIR="$PIPENV7"
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 MODE=transcribe LANGUAGE= CLEANUP_LEVEL=light
+  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0 STUB_LANGUAGE=Hindi STUB_TEXT='नमस्ते दुनिया'
+  # shellcheck disable=SC1091
+  source "$APPDIR/bin/qiro" --version >/dev/null
+  set +u
+  MODE=transcribe LANGUAGE= CLEANUP_LEVEL=light
+  start_recording >/dev/null 2>&1
+  printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
+  stop_recording >/dev/null 2>&1
+) >"$TMP/pipeline7.out" 2>&1
+check "auto-detect Hindi still runs the chat pass" 1 "$(grep -c '/chat/completions' "$TMP/capture")" 0
+
+# Translation mode must keep the pass for Hindi and romanised Hinglish even when
+# the recognized text happens to be clean English.
+for pair in "Hindi|नमस्ते दुनिया" "Hindi|mujhe kal meeting mein jaana hai"; do
+  lang="${pair%%|*}"; body="${pair#*|}"
+  PV="$TMP/run-pipeline-translate-$lang-${#body}"
+  mkdir -p "$PV"
+  : >"$TMP/capture"
+  (
+    export PATH="$TMP/bin:$PATH"
+    export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+    export XDG_RUNTIME_DIR="$PV"
+    export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 MODE=translate CLEANUP_LEVEL=light
+    export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0 STUB_LANGUAGE="$lang" STUB_TEXT="$body"
+    # shellcheck disable=SC1091
+    source "$APPDIR/bin/qiro" --version >/dev/null
+    set +u
+    MODE=translate CLEANUP_LEVEL=light
+    start_recording >/dev/null 2>&1
+    printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
+    stop_recording >/dev/null 2>&1
+  ) >"$TMP/pipeline8.out" 2>&1
+  check "translate mode cleans $lang input" 1 "$(grep -c '/chat/completions' "$TMP/capture")" 0
+done
 
 # ===========================================================================
 # A failed request must name the real reason. transcribe() runs in a command
