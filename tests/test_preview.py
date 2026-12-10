@@ -85,6 +85,11 @@ class SessionOrderingTests(unittest.TestCase):
             "session_id": "new", "sequence": 3, "text": "fresh"
         })[0])
 
+    def test_live_preview_defaults_on(self):
+        repo = Path(__file__).resolve().parents[1]
+        qiro = (repo / "bin/qiro").read_text()
+        self.assertIn('QIRO_LIVE_PREVIEW="${QIRO_LIVE_PREVIEW:-1}"', qiro)
+
     def test_preview_ui_is_nonfocusable_and_has_no_insertion_call(self):
         source = (Path(__file__).resolve().parents[1] / "bin/qiro-gui.py").read_text()
         self.assertIn("Gtk4LayerShell.KeyboardMode.NONE", source)

@@ -247,7 +247,7 @@ class QiroIcon(Gtk.ApplicationWindow):
             self.preview_enabled = bool(event.get("preview_enabled"))
             if self.preview_enabled:
                 self.preview_status_label.set_text("Listening · preview is provisional; final output comes after recording")
-                self.preview_text_label.set_text("Waiting for the first complete audio window…")
+                self.preview_text_label.set_text("Waiting for the first audio window…")
                 self.preview_window.present()
             return
         if session != self.preview_session:

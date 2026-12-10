@@ -72,17 +72,19 @@ qiro status        # recording | idle
 | `QIRO_TIMING` | — | set to `1` to print per-stage timings (finalize, whisper, cleanup, insert) |
 | `QIRO_YDOTOOL_KEY_HOLD_MS` | `1` | ydotool key-hold duration in milliseconds; set to `20` to restore the previous ydotool default if a target app misses keystrokes |
 | `OUTPUT` | `type` | `type` / `clipboard` / `both` |
-| `QIRO_LIVE_PREVIEW` | `0` | Set to `1` to show provisional English text in a separate, non-focusable panel while recording |
+| `QIRO_LIVE_PREVIEW` | `1` | Set to `0` to hide provisional text; otherwise it appears in a separate, non-focusable panel while recording |
 | `QIRO_PREVIEW_CHUNK_SECONDS` | `10` | Length of each recent-audio window (5–30 seconds) |
 | `QIRO_PREVIEW_INTERVAL_SECONDS` | `8` | Minimum advance between windows (1–chunk seconds) |
 | `QIRO_PREVIEW_OVERLAP_SECONDS` | `2` | Window overlap; must satisfy chunk = interval + overlap |
 | `QIRO_PREVIEW_TIMEOUT_SECONDS` | `20` | Per-request timeout (3–60 seconds) |
 | `QIRO_PREVIEW_MAX_CONCURRENT_REQUESTS` | `1` | Fixed at one to keep requests bounded and ordered |
 
-Live preview is opt-in because it sends additional rolling audio windows to
-Groq. It uses the existing `whisper-large-v3` `/audio/translations` endpoint
-and replaces the displayed recent-window hypothesis on each update. Preview
-text is provisional, is never typed or saved, and is discarded when recording
+Live preview is enabled by default because it sends additional rolling audio
+windows to Groq. Set `QIRO_LIVE_PREVIEW=0` to disable it. The fallback preview
+uses the existing `whisper-large-v3` `/audio/translations` endpoint and
+replaces the displayed recent-window hypothesis on each update. This can take
+10 seconds of speech plus API time before the first text appears. Preview text
+is provisional, is never typed or saved, and is discarded when recording
 stops. The normal full-recording transcription, cleanup, corrections, and
 single final insertion remain authoritative. With the defaults, a long
 recording can make up to about 7.5 preview requests per minute, in addition to
@@ -96,6 +98,7 @@ cleanup, and translation API attempts are counted separately. For a 10-minute
 recording, 10/8/2 settings imply about 74–75 preview requests and 740–750
 seconds of overlapping audio submissions, plus final-pipeline requests. These
 counts do not determine monetary cost; no billable-cost estimate is included.
+
 To print aggregated counts and timings without transcript content, run
 `python3 benchmarks/scripts/summarize_qiro_usage.py`.
 The ledger also records final-stage timings, individual final API durations,
