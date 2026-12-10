@@ -521,7 +521,7 @@ t0="$EPOCHREALTIME"
   export PATH="$TMP/bin:$PATH"
   export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
   export XDG_RUNTIME_DIR="$PIPENV"
-  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 QIRO_TIMING=1 MODE=transcribe STT_MODEL=whisper-large-v3-turbo
+  export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 QIRO_TIMING=1 MODE=transcribe STT_MODEL=whisper-large-v3-turbo QIRO_LIVE_PREVIEW=0
   export QIRO_TRACE=1 QIRO_AUDIT=1
   export QIRO_BENCHMARK_SAMPLE_ID=synthetic-test-01 QIRO_BENCHMARK_LANGUAGE=english QIRO_BENCHMARK_CATEGORY=short
   export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0 STUB_EMPTY_FIRST=1
@@ -530,6 +530,7 @@ t0="$EPOCHREALTIME"
   set +u
   MODE=transcribe STT_MODEL=whisper-large-v3-turbo
   start_recording >/dev/null 2>&1
+  [[ -e "$STATE/preview.pid" ]] && printf 'PREVIEW_PID=left\n' || printf 'PREVIEW_PID=absent\n'
   # Pretend the take lasted five seconds.
   printf '%s' $(( $(date +%s) - 5 )) >"$STATE/started"
   stop_recording >/dev/null 2>&1
@@ -541,6 +542,7 @@ ms="$(ms_since "$t0")"
 
 check "stop_recording succeeds" 1 "$(grep -c 'RC=0' "$TMP/pipeline.out")" "$ms"
 check "pid file cleared" 1 "$(grep -c 'PIDFILE=removed' "$TMP/pipeline.out")" 0
+check "preview disabled starts no worker" 1 "$(grep -c 'PREVIEW_PID=absent' "$TMP/pipeline.out")" 0
 check "clip deleted after transcription" 1 "$(grep -c 'CLIP=removed' "$TMP/pipeline.out")" 0
 HLOG="$APPDIR/history/$(date +%Y-%m).log"
 grep -q 'OUT: hola mundo' "$HLOG" 2>/dev/null
@@ -573,6 +575,14 @@ grep -q 'gsk_test_dummy' "$TRACE" 2>/dev/null
 check "trace never logs the API key" 1 "$?" 0
 grep -q 'hola mundo' "$TRACE" 2>/dev/null
 check "trace never logs transcript text" 1 "$?" 0
+API_METRICS="$PIPENV/qiro/preview-metrics.jsonl"
+[[ -s "$API_METRICS" ]]; check "metadata ledger written" 0 "$?" 0
+api_started=$(grep -c '"event":"final_api_request_started"' "$API_METRICS" 2>/dev/null || true)
+api_completed=$(grep -c '"event":"final_api_request_completed"' "$API_METRICS" 2>/dev/null || true)
+[[ "$api_started" -ge 1 && "$api_started" == "$api_completed" ]]
+check "final API attempts are counted separately" 0 "$?" 0
+grep -q 'gsk_test_dummy\|hola mundo' "$API_METRICS" 2>/dev/null
+check "API metadata excludes key and transcript" 1 "$?" 0
 grep -q '"source_lang":"unknown"' "$TRACE" 2>/dev/null
 check "trace marks unavailable source language as unknown" 0 "$?" 0
 grep -q '"cleanup_reasoning":"low"' "$TRACE" 2>/dev/null

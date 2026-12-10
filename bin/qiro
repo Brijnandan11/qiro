@@ -25,6 +25,12 @@ API_BASE="https://api.groq.com/openai/v1"
 # ---------------------------------------------------------------- config -----
 
 GROQ_API_KEY="${GROQ_API_KEY:-}"
+QIRO_LIVE_PREVIEW="${QIRO_LIVE_PREVIEW:-0}"
+QIRO_PREVIEW_CHUNK_SECONDS="${QIRO_PREVIEW_CHUNK_SECONDS:-10}"
+QIRO_PREVIEW_INTERVAL_SECONDS="${QIRO_PREVIEW_INTERVAL_SECONDS:-8}"
+QIRO_PREVIEW_OVERLAP_SECONDS="${QIRO_PREVIEW_OVERLAP_SECONDS:-2}"
+QIRO_PREVIEW_TIMEOUT_SECONDS="${QIRO_PREVIEW_TIMEOUT_SECONDS:-20}"
+QIRO_PREVIEW_MAX_CONCURRENT_REQUESTS="${QIRO_PREVIEW_MAX_CONCURRENT_REQUESTS:-1}"
 # Large v3 supports Groq's translation endpoint; turbo does not. Override the
 # model from the environment without editing this file (default never changes):
 #   QIRO_STT_MODEL=whisper-large-v3-turbo
@@ -75,7 +81,8 @@ load_file() {
 load_file "$ENV_FILE"
 load_file "$CONF"
 
-export GROQ_API_KEY
+export GROQ_API_KEY QIRO_LIVE_PREVIEW QIRO_PREVIEW_CHUNK_SECONDS QIRO_PREVIEW_INTERVAL_SECONDS
+export QIRO_PREVIEW_OVERLAP_SECONDS QIRO_PREVIEW_TIMEOUT_SECONDS QIRO_PREVIEW_MAX_CONCURRENT_REQUESTS
 
 # ---------------------------------------------------------------- helpers ----
 
@@ -84,6 +91,11 @@ export GROQ_API_KEY
 say()  { [[ -t 2 ]] && printf '%s\n' "$*" >&2; return 0; }
 fail() {
   say "qiro: $*"
+  if [[ -n "${QIRO_SESSION_ID:-}" ]]; then
+    preview_metric final_cleanup_completed_at
+    preview_gui_event preview_final false
+    stop_preview_worker
+  fi
   error_note "$*"
   notify "qiro" "$*" "dialog-error"
   exit 1
@@ -155,6 +167,74 @@ trace_log() {
   [[ -n "$key" ]] && _trace_kv "$val" "$key"
   printf '{"ts_ns":%s,"phase":"%s","event":"%s"%s}\n' \
     "$(now_us)" "$phase" "$event" "$kv" >>"$STATE/trace.jsonl"
+}
+
+# Phase 6 live preview events contain only bounded metadata in logs; speech is
+# sent to the GUI socket but is never written to a file by this helper.
+preview_metric() {
+  local event="$1" timestamp_ns
+  shift
+  timestamp_ns=$(( $(now_us) * 1000 ))
+  python3 "$ROOT/bin/qiro_preview.py" --metric --session "${QIRO_SESSION_ID:-}" \
+    --event "$event" --field "ts_ns=$timestamp_ns" "$@" >/dev/null 2>&1 || true
+}
+
+# Count only final API attempts by fixed endpoint category. Never write request
+# bodies, responses, keys, or transcript text to the metadata ledger.
+final_api_metric() {
+  local event="$1" kind="$2" status="${3:-0}" success="${4:-false}" ts
+  [[ -n "${QIRO_SESSION_ID:-}" && "$QIRO_SESSION_ID" =~ ^[0-9-]+$ ]] || return 0
+  [[ "$event" == final_api_request_started || "$event" == final_api_request_completed ]] || return 0
+  case "$kind" in transcription|cleanup|translation) ;; *) return 0 ;; esac
+  [[ "$status" =~ ^[0-9]+$ ]] || status=0
+  [[ "$success" == true ]] || success=false
+  ts=$(( $(now_us) * 1000 ))
+  mkdir -p "$STATE" 2>/dev/null || return 0
+  printf '{"ts_ns":%s,"session_id":"%s","event":"%s","request_kind":"%s","status_code":%s,"success":%s}\n' \
+    "$ts" "$QIRO_SESSION_ID" "$event" "$kind" "$status" "$success" >>"$STATE/preview-metrics.jsonl" 2>/dev/null || true
+}
+
+preview_gui_event() {
+  python3 - "$STATE/gui.sock" "$1" "${QIRO_SESSION_ID:-}" "${2:-}" <<'PY' >/dev/null 2>&1 || true
+import json, socket, sys
+path, event, session, success = sys.argv[1:]
+payload = {"event": event, "session_id": session}
+if event == "recording_start":
+    payload["preview_enabled"] = success in ("1", "true", "yes", "on")
+elif success:
+    payload["success"] = success == "true"
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.15)
+        sock.connect(path)
+        sock.sendall((json.dumps(payload, separators=(",", ":")) + "\n").encode())
+except OSError:
+    pass
+PY
+}
+
+stop_preview_worker() {
+  local pid session cmd
+  [[ -r "$STATE/preview.pid" ]] || return 0
+  pid="$(cat "$STATE/preview.pid" 2>/dev/null || true)"
+  session="$(cat "$STATE/preview.session" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[0-9]+$ && -n "$session" && -r "/proc/$pid/cmdline" ]]; then
+    cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)"
+    if [[ "$cmd" == *"qiro_preview.py"* && "$cmd" == *"--session $session"* ]]; then
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$STATE/preview.pid" "$STATE/preview.session"
+}
+
+preview_session_is_active() {
+  [[ -n "${QIRO_SESSION_ID:-}" ]] || return 1
+  [[ "$(cat "$STATE/session_id" 2>/dev/null || true)" == "$QIRO_SESSION_ID" ]] || return 1
+  recorder_pid >/dev/null 2>&1
+}
+
+new_session_id() {
+  printf '%s-%s-%s' "$(date +%s%N)" "$$" "$RANDOM"
 }
 
 # curl reports timings in fractional seconds; keep them as integer milliseconds
@@ -337,6 +417,11 @@ start_recording() {
   fi
 
   kill_strays
+  stop_preview_worker
+
+  QIRO_SESSION_ID="$(new_session_id)"
+  export QIRO_SESSION_ID
+  printf '%s' "$QIRO_SESSION_ID" >"$STATE/session_id"
 
   local args=(--rate 16000 --channels 1 --format s16)
   [[ -n "$MIC_SOURCE" ]] && args+=(--target "$MIC_SOURCE")
@@ -347,26 +432,56 @@ start_recording() {
   printf '%s' "$!" >"$STATE/pid"
   printf '%s' "$(date +%s)" >"$STATE/started"
 
+  preview_metric recording_started_at
+  preview_gui_event recording_start "${QIRO_LIVE_PREVIEW,,}"
+  case "${QIRO_LIVE_PREVIEW,,}" in
+    1|true|yes|on)
+      if preview_session_is_active; then
+        setsid python3 "$ROOT/bin/qiro_preview.py" --audio "$STATE/clip.wav" --session "$QIRO_SESSION_ID" >/dev/null 2>&1 &
+        printf '%s' "$!" >"$STATE/preview.pid"
+        printf '%s' "$QIRO_SESSION_ID" >"$STATE/preview.session"
+        # Stop/cancel may race between the pre-check and pid-file write.
+        # Re-check after publishing the pid so the late worker is reaped.
+        preview_session_is_active || stop_preview_worker
+      fi
+      ;;
+  esac
+
   notify "Listening…" "Press the hotkey again to insert text" "audio-input-microphone"
   say "recording started (pid $!)"
 }
 
 stop_recording() {
   local pid clip="$STATE/clip.wav" t0=0
+  QIRO_SESSION_ID="$(cat "$STATE/session_id" 2>/dev/null || true)"
+  export QIRO_SESSION_ID
   pid="$(recorder_pid)" || { rm -f "$STATE/pid"; say "nothing recording"; return 0; }
   rm -f "$STATE/last_error"
 
+  preview_metric stop_pressed_at
+  preview_gui_event preview_stop
+  rm -f "$STATE/session_id"
+  stop_preview_worker
+
   [[ "${QIRO_TIMING:-0}" == "1" || "${QIRO_TRACE:-0}" == "1" ]] && t0="$(now_us)"
   finalize_recorder "$pid"
+  preview_metric recording_finalized_at
   kill_strays
   rm -f "$STATE/pid"
 
-  [[ -s "$clip" ]] || { notify "qiro" "No audio captured" "dialog-warning"; return 1; }
+  [[ -s "$clip" ]] || {
+    preview_metric final_cleanup_completed_at
+    preview_gui_event preview_final false
+    notify "qiro" "No audio captured" "dialog-warning"
+    return 1
+  }
 
   local started duration
   started="$(cat "$STATE/started" 2>/dev/null || echo 0)"
   duration=$(( $(date +%s) - started ))
   if (( duration < 1 )); then
+    preview_metric final_cleanup_completed_at
+    preview_gui_event preview_final false
     notify "qiro" "Too short — hold the hotkey a bit longer" "dialog-warning"
     return 1
   fi
@@ -448,6 +563,7 @@ transcribe() {
   local t_dns t_conn t_tls t_pre t_post t_ttfb t_tot up_bytes
   while :; do
     trace_log "curl" "start" "endpoint=$endpoint model=$model attempts=$attempts"
+    final_api_metric final_api_request_started transcription
     t0=$(now_us)
     if resp="$(curl -sS --connect-timeout 10 --max-time 60 \
         -w $'\n%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_pretransfer} %{time_posttransfer} %{time_starttransfer} %{time_total} %{size_upload}' \
@@ -461,6 +577,7 @@ transcribe() {
         "${language_arg[@]}" 2>&1)"; then
       t1=$(now_us)
       read -r http_code t_dns t_conn t_tls t_pre t_post t_ttfb t_tot up_bytes <<<"${resp##*$'\n'}"
+      final_api_metric final_api_request_completed transcription "$http_code" "$([[ "$http_code" =~ ^2[0-9][0-9]$ ]] && echo true || echo false)"
       resp="${resp%$'\n'*}"
       local dns_ms conn_ms tls_ms up_ms srv_ms down_ms
       dns_ms=$(ms_sec "$t_dns")
@@ -474,6 +591,7 @@ transcribe() {
       break
     fi
     t1=$(now_us)
+    final_api_metric final_api_request_completed transcription 0 false
     curl_error="${resp//$GROQ_API_KEY/[redacted]}"
     trace_log "curl" "error" "elapsed_ms=$(( (t1 - t0) / 1000 )) attempts=$attempts"
     ((attempts += 1))
@@ -606,6 +724,7 @@ looks_romanized_hindi() {
 translate_audio() {
   local wav="$1" resp code text
   trace_log "translate_audio" "start" "wav=$wav"
+  final_api_metric final_api_request_started translation
   resp="$(curl -sS --connect-timeout 10 --max-time 60 \
       -w $'\n%{http_code}' "$API_BASE/audio/translations" \
       -H "Authorization: Bearer $GROQ_API_KEY" \
@@ -615,9 +734,11 @@ translate_audio() {
       -F "response_format=json" \
       -F "temperature=0" 2>&1)" || {
     trace_log "translate_audio" "error" "curl_failed=true"
+    final_api_metric final_api_request_completed translation 0 false
     return 1
   }
   code="${resp##*$'\n'}"
+  final_api_metric final_api_request_completed translation "$code" "$([[ "$code" =~ ^2[0-9][0-9]$ ]] && echo true || echo false)"
   resp="${resp%$'\n'*}"
   if [[ ! "$code" =~ ^2[0-9][0-9]$ ]]; then
     trace_log "translate_audio" "error" "http_code=$code"
@@ -842,6 +963,7 @@ clean_text() {
   trace_log "clean_text" "payload_ready" "model=$CLEANUP_MODEL payload_len=${#payload}"
   while (( attempts < 3 )); do
     trace_log "clean_text_curl" "start" "attempts=$attempts streaming=no"
+    final_api_metric final_api_request_started cleanup
     t0=$(now_us)
     if resp="$(curl -sS --connect-timeout 4 --max-time 20 \
         -w $'\n%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_pretransfer} %{time_posttransfer} %{time_starttransfer} %{time_total} %{size_upload}' \
@@ -852,6 +974,7 @@ clean_text() {
         -d "$payload" 2>/dev/null)"; then
       t1=$(now_us)
       read -r http_code t_dns t_conn t_tls t_pre t_post t_ttfb t_tot up_bytes <<<"${resp##*$'\n'}"
+      final_api_metric final_api_request_completed cleanup "$http_code" "$([[ "$http_code" =~ ^2[0-9][0-9]$ ]] && echo true || echo false)"
       resp="${resp%$'\n'*}"
       local dns_ms conn_ms tls_ms up_ms srv_ms down_ms
       dns_ms=$(ms_sec "$t_dns")
@@ -870,6 +993,7 @@ clean_text() {
       fi
     else
       t1=$(now_us)
+      final_api_metric final_api_request_completed cleanup 0 false
       trace_log "clean_text_curl" "error" "elapsed_ms=$(( (t1 - t0) / 1000 ))"
       curl_error="${resp//$GROQ_API_KEY/[redacted]}"
     fi
@@ -946,6 +1070,7 @@ transcribe_and_insert() {
   t0=$(now_us)
   raw="$(transcribe "$upload")" || trc=$?
   t_whisper=$(( ($(now_us) - t0) / 1000 ))
+  preview_metric final_transcription_completed_at
 
   # Keep the audio until cleanup has finished: when the cleanup model fails on
   # a Hindi (or other non-English) take, the same file is re-sent to Whisper's
@@ -1020,6 +1145,8 @@ transcribe_and_insert() {
           else
             rm -f "${doomed[@]}"
             notify "qiro" "Translation failed — please try again" "dialog-error"
+            preview_metric final_cleanup_completed_at
+            preview_gui_event preview_final false
             return 1
           fi
           ;;
@@ -1032,6 +1159,8 @@ transcribe_and_insert() {
   else
     text="$raw"
   fi
+
+  preview_metric final_cleanup_completed_at
 
   rm -f "${doomed[@]}"
 
@@ -1093,6 +1222,9 @@ transcribe_and_insert() {
     fail "could not insert the text — install wtype, ydotool or wl-clipboard"
   fi
 
+  preview_metric final_insert_completed_at
+  preview_gui_event preview_final true
+
   if (( timed )); then
     t_insert=$(( ($(now_us) - t0) / 1000 ))
     total=$(( ($(now_us) - pipeline_t0) / 1000 ))
@@ -1132,9 +1264,16 @@ case "${1:-toggle}" in
   start) start_recording ;;
   stop)  stop_recording ;;
   cancel)
+    QIRO_SESSION_ID="$(cat "$STATE/session_id" 2>/dev/null || true)"
+    export QIRO_SESSION_ID
+    preview_gui_event preview_stop
+    rm -f "$STATE/session_id"
+    stop_preview_worker
     if pid="$(recorder_pid)"; then finalize_recorder "$pid"; fi
     kill_strays
-    rm -f "$STATE/pid" "$STATE/clip.wav"
+    rm -f "$STATE/pid" "$STATE/clip.wav" "$STATE/session_id"
+    preview_gui_event preview_final false
+    preview_metric final_cleanup_completed_at
     notify "qiro" "cancelled" "dialog-information"
     ;;
   status)

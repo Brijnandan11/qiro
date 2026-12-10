@@ -18,6 +18,7 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
+from qiro_preview import accept_preview_event, log_metric
 
 SIZE = 104
 EXPANDED_WIDTH = 168
@@ -74,6 +75,10 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._icons = {}
         self._detected_at = 0.0
         self.error_text = ""
+        self.preview_session = ""
+        self.preview_sequence = 0
+        self.preview_stopping = False
+        self.preview_enabled = False
         
         # Monitor info - will be auto-detected
         self.monitor_name = None
@@ -90,6 +95,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.margin_y = 0
         
         self._build_ui()
+        self._build_preview_panel(app)
         self._setup_socket()
         self._detect_monitor()
 
@@ -169,6 +175,116 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.win = self
         self.win.set_child(self.button)
         self.win.connect("close-request", self._on_close)
+
+    def _build_preview_panel(self, app: Gtk.Application) -> None:
+        self.preview_window = Gtk.ApplicationWindow(application=app)
+        Gtk4LayerShell.init_for_window(self.preview_window)
+        Gtk4LayerShell.set_namespace(self.preview_window, "qiro-live-preview")
+        Gtk4LayerShell.set_layer(self.preview_window, Gtk4LayerShell.Layer.TOP)
+        for edge in (Gtk4LayerShell.Edge.RIGHT, Gtk4LayerShell.Edge.BOTTOM):
+            Gtk4LayerShell.set_anchor(self.preview_window, edge, True)
+        Gtk4LayerShell.set_anchor(self.preview_window, Gtk4LayerShell.Edge.TOP, False)
+        Gtk4LayerShell.set_anchor(self.preview_window, Gtk4LayerShell.Edge.LEFT, False)
+        Gtk4LayerShell.set_margin(self.preview_window, Gtk4LayerShell.Edge.RIGHT, 24)
+        Gtk4LayerShell.set_margin(self.preview_window, Gtk4LayerShell.Edge.BOTTOM, 72)
+        Gtk4LayerShell.set_exclusive_zone(self.preview_window, 0)
+        Gtk4LayerShell.set_keyboard_mode(self.preview_window, Gtk4LayerShell.KeyboardMode.NONE)
+        self.preview_window.set_default_size(360, -1)
+        self.preview_window.set_resizable(False)
+        self.preview_window.set_decorated(False)
+        self.preview_window.set_focusable(False)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(14)
+        box.set_margin_bottom(14)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+        box.add_css_class("qiro-preview-card")
+        title = Gtk.Label(label="LIVE PREVIEW · PROVISIONAL")
+        title.set_xalign(0)
+        title.add_css_class("qiro-preview-title")
+        self.preview_status_label = Gtk.Label(label="Listening · English preview is being prepared")
+        self.preview_status_label.set_xalign(0)
+        self.preview_status_label.set_wrap(True)
+        self.preview_status_label.add_css_class("qiro-preview-status")
+        self.preview_text_label = Gtk.Label(label="Waiting for the first complete audio window…")
+        self.preview_text_label.set_xalign(0)
+        self.preview_text_label.set_yalign(0)
+        self.preview_text_label.set_wrap(True)
+        self.preview_text_label.set_max_width_chars(48)
+        self.preview_text_label.set_selectable(False)
+        box.append(title)
+        box.append(self.preview_status_label)
+        box.append(self.preview_text_label)
+        self.preview_window.set_child(box)
+        css = Gtk.CssProvider()
+        css.load_from_string("""
+        .qiro-preview-card { background: rgba(22, 25, 31, 0.96); border: 1px solid rgba(255,255,255,0.16); border-radius: 14px; }
+        .qiro-preview-title { color: #f4c95d; font: 700 11px sans-serif; letter-spacing: 0.8px; }
+        .qiro-preview-status { color: #b7c0cc; font: 11px sans-serif; }
+        .qiro-preview-card label { color: #f5f6f7; }
+        """)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+    def _clear_preview(self, hide: bool = True) -> None:
+        self.preview_text_label.set_text("")
+        self.preview_status_label.set_text("")
+        if hide:
+            self.preview_window.set_visible(False)
+
+    def _handle_preview_event(self, event: dict) -> None:
+        kind = event.get("event")
+        session = event.get("session_id")
+        if not isinstance(session, str):
+            return
+        if kind == "recording_start":
+            self._clear_preview()
+            self.preview_session = session
+            self.preview_sequence = 0
+            self.preview_stopping = False
+            self.preview_enabled = bool(event.get("preview_enabled"))
+            if self.preview_enabled:
+                self.preview_status_label.set_text("Listening · preview is provisional; final output comes after recording")
+                self.preview_text_label.set_text("Waiting for the first complete audio window…")
+                self.preview_window.present()
+            return
+        if session != self.preview_session:
+            return
+        if kind == "preview_stop":
+            self.preview_stopping = True
+            self.preview_text_label.set_text("")
+            self.preview_status_label.set_text("Finalizing the full recording… Preview discarded.")
+            return
+        if kind == "preview_final":
+            self._clear_preview()
+            self.preview_session = ""
+            return
+        if self.preview_stopping or not self.preview_enabled:
+            return
+        if kind == "preview_status":
+            status = event.get("status")
+            if status == "processing":
+                self.preview_status_label.set_text("Translating recent audio · provisional")
+            elif status == "error":
+                self.preview_status_label.set_text("Preview unavailable · recording continues")
+                self.preview_text_label.set_text("")
+            return
+        if kind == "preview_update":
+            ui_started_ns = time.monotonic_ns()
+            accepted, sequence = accept_preview_event(self.preview_session, self.preview_sequence, event)
+            if not accepted:
+                return
+            self.preview_sequence = sequence
+            self.preview_text_label.set_text(event["text"])
+            self.preview_status_label.set_text("Recent audio · provisional English · final output still pending")
+            self.preview_window.present()
+            log_metric(
+                self.preview_session, "preview_ui_present_call_completed_at",
+                sequence=sequence,
+                duration_ms=(time.monotonic_ns() - ui_started_ns) / 1e6,
+            )
 
     def _icon_widget(self, name: str) -> Gtk.Widget:
         """Return a cached picture for a widget asset.
@@ -598,6 +714,8 @@ class QiroIcon(Gtk.ApplicationWindow):
 
     def _hide(self) -> None:
         self._stop_drag()
+        self._clear_preview()
+        self.preview_stopping = True
         if self._start_process is not None:
             # The recorder is still starting; cancel it once it is up so it
             # cannot be left capturing with the icon hidden.
@@ -639,6 +757,11 @@ class QiroIcon(Gtk.ApplicationWindow):
         # Repaint first, then launch the recorder in the background. Waiting for
         # the shell wrapper before showing "Listening" was the click delay.
         LAST_ERROR.unlink(missing_ok=True)
+        self.preview_session = ""
+        self.preview_sequence = 0
+        self.preview_stopping = False
+        self.preview_enabled = False
+        self._clear_preview()
         self._set_icon("recording")
         try:
             self._start_process = subprocess.Popen(
@@ -743,11 +866,17 @@ class QiroIcon(Gtk.ApplicationWindow):
         try:
             conn, _ = self.server.accept()
             conn.settimeout(1.0)
-            data = conn.recv(256).decode().strip()
+            data = conn.recv(65536).decode().strip()
             conn.close()
         except Exception:
             return True
         if not data:
+            return True
+        if data.startswith("{"):
+            try:
+                self._handle_preview_event(json.loads(data))
+            except (ValueError, TypeError):
+                logging.debug("ignored malformed preview event")
             return True
         cmd = data.split()[0]
         if cmd == "toggle":
