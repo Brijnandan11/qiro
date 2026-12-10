@@ -317,13 +317,27 @@ check "noise stock phrase is dropped" "" "$out" 0
 export STUB_AUDIO_JSON='{"text":" My age is 26. Thank you for watching!","language":"English","segments":[{"no_speech_prob":0.03,"compression_ratio":0.9,"text":" My age is 26."},{"no_speech_prob":0.85,"compression_ratio":0.7,"text":" Thank you for watching!"}]}'
 out="$(transcribe "$TMP/clip.wav")"
 check "only the invented segment is dropped" "My age is 26." "$out" 0
-export STUB_AUDIO_JSON='{"text":" My age is 26.","language":"English","segments":[{"no_speech_prob":0.03,"compression_ratio":0.9,"text":" My age is 26."}]}'
+export STUB_AUDIO_JSON='{"text":" My age is 26.","language":"English","segments":[{"no_speech_prob":0.03,"compression_ratio":0.9,"avg_logprob":-0.25,"text":" My age is 26."}]}'
 out="$(transcribe "$TMP/clip.wav")"
 check "real speech is kept" "My age is 26." "$out" 0
+# A transcript the recognizer itself barely believes (-1.19 was the real score
+# of an invented sentence over a clip it could not understand) is discarded.
+STUB_AUDIO_JSON='{"text":" I am going to the supermarket to buy some food.","language":"English","segments":[{"no_speech_prob":0.065,"compression_ratio":0.93,"avg_logprob":-1.19,"text":" I am going to the supermarket to buy some food."}]}'
+out="$(transcribe "$TMP/clip.wav")"
+check "implausible transcript is dropped" "" "$out" 0
 # The words inside a longer sentence are ordinary speech, not a stock phrase.
 export STUB_AUDIO_JSON='{"text":" Write thank you for watching at the end of the video.","language":"English","segments":[{"no_speech_prob":0.03,"compression_ratio":0.9,"text":" Write thank you for watching at the end of the video."}]}'
 out="$(transcribe "$TMP/clip.wav")"
 check "a sentence containing the phrase is kept" "Write thank you for watching at the end of the video." "$out" 0
+# Real speech followed by a hallucinated outro: keep the speech, drop the tail.
+STUB_AUDIO_JSON='{"text":" The plan is ready. Thank you for watching!","language":"English","duration":6,"segments":[{"no_speech_prob":0.03,"compression_ratio":0.9,"avg_logprob":-0.2,"text":" The plan is ready. Thank you for watching!"}]}'
+out="$(transcribe "$TMP/clip.wav")"
+check "hallucinated outro is stripped" "The plan is ready." "$out" 0
+# More words than can be spoken in the clip is invention, not dictation.
+LONG=$(printf 'word %.0s' {1..40})
+STUB_AUDIO_JSON="{\"text\":\" $LONG\",\"language\":\"English\",\"duration\":3,\"segments\":[{\"no_speech_prob\":0.03,\"compression_ratio\":0.9,\"avg_logprob\":-0.3,\"text\":\" $LONG\"}]}"
+out="$(transcribe "$TMP/clip.wav")"
+check "impossibly long transcript is dropped" "" "$out" 0
 unset STUB_AUDIO_JSON
 
 # ===========================================================================
@@ -713,6 +727,21 @@ check "clean sentence is left alone" "Send the report to Ines tomorrow." "$got" 
 # Only a quantity was retracted; the model has to decide, so keep the phrase.
 t0="$EPOCHREALTIME"; got="$(local_correction "book a table for two no wait for four")"; ms="$(ms_since "$t0")"
 check "ambiguous retraction is left for the model" "book a table for two no wait for four" "$got" "$ms"
+# Single-word retractions must also collapse without the cleanup model.
+t0="$EPOCHREALTIME"; got="$(local_correction "I want to eat burger, no no pizza.")"; ms="$(ms_since "$t0")"
+check "collapses a retracted single word" "I want to eat pizza." "$got" "$ms"
+t0="$EPOCHREALTIME"; got="$(local_correction "send it to Delhi no wait Mumbai tomorrow")"; ms="$(ms_since "$t0")"
+check "collapses a retracted single word with no wait" "send it to Mumbai tomorrow" "$got" "$ms"
+t0="$EPOCHREALTIME"; got="$(local_correction "I want to eat a burger, no, no, pizza.")"; ms="$(ms_since "$t0")"
+check "collapses a retraction with a determiner" "I want to eat a pizza." "$got" "$ms"
+# Whisper often puts a full stop before the retraction marker.
+t0="$EPOCHREALTIME"; got="$(local_correction "my age is 25. No, no, 26.")"; ms="$(ms_since "$t0")"
+check "collapses a retraction after a full stop" "my age is 26." "$got" "$ms"
+# A transliteration is not an English translation and must be recognised.
+looks_romanized_hindi "Mujhe burger khana hai, nahi nahi pizza khana hai."; rc=$?
+check "detects romanised Hindi" 0 "$rc" 0
+looks_romanized_hindi "I want to eat pizza."; rc=$?
+check "does not flag English" 1 "$rc" 0
 
 # The correction is applied on the way out, even with cleanup disabled.
 section "pipeline — retraction is never typed verbatim"
