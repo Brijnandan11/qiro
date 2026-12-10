@@ -114,16 +114,79 @@ now_us() {
   fi
 }
 
+# Latency tracing (QIRO_TRACE=1): high-resolution trace of each pipeline phase.
+# Outputs JSONL to $STATE/trace.jsonl for offline analysis.
+trace_log() {
+  [[ "${QIRO_TRACE:-0}" == "1" ]] || return 0
+  local phase="$1" event="$2"
+  shift 2
+  [[ -d "$STATE" ]] || mkdir -p "$STATE" 2>/dev/null
+
+  # Each argument is a "key=value ..." chunk. Split on whitespace and keep the
+  # text after the first '=' as the value (an error message may contain spaces).
+  local kv="" key="" val="" arg tok
+  local -a toks
+  # Bash locals are dynamically scoped, so this appends to the caller's kv.
+  _trace_kv() {
+    local v="${1//\\/\\\\}"
+    v="${v//\"/\\\"}"
+    v="${v//$'\n'/ }"
+    kv="${kv},\"$2\":\"$v\""
+  }
+  for arg in "$@"; do
+    read -r -a toks <<<"$arg"
+    for tok in "${toks[@]}"; do
+      if [[ "$tok" == *=* ]]; then
+        [[ -n "$key" ]] && _trace_kv "$val" "$key"
+        key="${tok%%=*}"
+        val="${tok#*=}"
+      elif [[ -n "$key" ]]; then
+        val="$val $tok"
+      fi
+    done
+  done
+  [[ -n "$key" ]] && _trace_kv "$val" "$key"
+  printf '{"ts_ns":%s,"phase":"%s","event":"%s"%s}\n' \
+    "$(now_us)" "$phase" "$event" "$kv" >>"$STATE/trace.jsonl"
+}
+
+# curl reports timings in fractional seconds; keep them as integer milliseconds
+# so the trace stays easy to diff and sum.
+ms_sec() {
+  local s="${1:-0}" whole frac
+  [[ "$s" =~ ^[0-9]+\.[0-9]+$ ]] || { printf '%s' 0; return 0; }
+  whole="${s%%.*}"
+  frac="${s#*.}000"
+  printf '%s' $(( 10#$whole * 1000 + 10#${frac:0:3} ))
+}
+
+# Audio metadata logging (QIRO_AUDIT=1): logs audio file properties for each take.
+audit_audio() {
+  [[ "${QIRO_AUDIT:-0}" == "1" ]] || return 0
+  local wav="$1"
+  [[ -f "$wav" ]] || return 0
+  local info size rate channels duration
+  info="$(ffprobe -v error -select_streams a:0 \
+    -show_entries stream=sample_rate,channels,duration \
+    -show_entries format=size \
+    -of json "$wav" 2>/dev/null || true)"
+  size=$(printf '%s' "$info" | jq -r '.format.size // 0')
+  rate=$(printf '%s' "$info" | jq -r '.streams[0].sample_rate // 0')
+  channels=$(printf '%s' "$info" | jq -r '.streams[0].channels // 0')
+  duration=$(printf '%s' "$info" | jq -r '.streams[0].duration // 0')
+  printf '{"ts_ns":%s,"event":"audio_metadata","wav":"%s","size_bytes":%s,"sample_rate":%s,"channels":%s,"duration_sec":%.3f}\n' \
+    "$(now_us)" "$wav" "$size" "$rate" "$channels" "$duration" >>"$STATE/audit.jsonl"
+}
+
 # Pick a working Wayland text-injection tool.
 # ydotool injects real keycodes through uinput, so it keeps working on
 # compositors that ignore wtype's temporary keymap (Hyprland 0.56+ does).
 type_text() {
-  local text="$1" yd_delay=(-d 1)
+  local text="$1" yd_delay=(-d 1) t0 t1
+  trace_log "type_text" "start" "text_len=${#text}"
 
   if command -v ydotool >/dev/null 2>&1 \
      && [[ -S "${YDOTOOL_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/.ydotool_socket}" ]]; then
-    # ydotool 1.x calls the option --key-delay; older builds only had --delay.
-    # One help probe (bash pattern match) instead of two spawns with greps.
     local usage
     usage="$(ydotool type --help 2>&1)"
     if [[ "$usage" == *--key-delay* ]]; then
@@ -131,12 +194,16 @@ type_text() {
     elif [[ "$usage" == *--delay* ]]; then
       yd_delay=(--delay 1)
     fi
-    ydotool type "${yd_delay[@]}" -- "$text" 2>/dev/null && return 0
+    t0=$(now_us)
+    ydotool type "${yd_delay[@]}" -- "$text" 2>/dev/null && { t1=$(now_us); trace_log "type_text" "end" "method=ydotool elapsed_ms=$(( (t1 - t0) / 1000 ))"; return 0; }
   fi
 
-  if command -v wtype >/dev/null 2>&1 && wtype -- "$text" 2>/dev/null; then
-    return 0
+  if command -v wtype >/dev/null 2>&1; then
+    t0=$(now_us)
+    wtype -- "$text" 2>/dev/null && { t1=$(now_us); trace_log "type_text" "end" "method=wtype elapsed_ms=$(( (t1 - t0) / 1000 ))"; return 0; }
   fi
+
+  trace_log "type_text" "end" "method=none elapsed_ms=0"
   return 1
 }
 
@@ -148,21 +215,32 @@ copy_text() {
 # ~120 KB as FLAC, and the upload is a large share of the wait on normal links.
 # Prints the path to upload; falls back to the WAV on any problem.
 shrink_audio() {
-  local wav="$1" flac size
-  command -v ffmpeg >/dev/null 2>&1 || { printf '%s' "$wav"; return 0; }
-  [[ -s "$wav" ]] || { printf '%s' "$wav"; return 0; }
+  local wav="$1" flac size t0 t1
+  trace_log "shrink_audio" "start" "wav=$wav"
+  audit_audio "$wav"
+  command -v ffmpeg >/dev/null 2>&1 || { trace_log "shrink_audio" "skip" "reason=no_ffmpeg"; printf '%s' "$wav"; return 0; }
+  [[ -s "$wav" ]] || { trace_log "shrink_audio" "skip" "reason=empty_wav"; printf '%s' "$wav"; return 0; }
   size="$(stat -c %s "$wav" 2>/dev/null || echo 0)"
+  trace_log "shrink_audio" "check_size" "size=$size"
   # Short takes are already quick to upload; skip the extra process.
-  (( size >= 20000 )) || { printf '%s' "$wav"; return 0; }
+  (( size >= 20000 )) || { trace_log "shrink_audio" "skip" "reason=small_file"; printf '%s' "$wav"; return 0; }
   flac="${wav%.wav}.flac"
+  trace_log "ffmpeg" "start" "wav=$wav flac=$flac"
+  t0=$(now_us)
   # Level 5 instead of 8: on 30 s of speech-like audio it encodes in 62 ms
   # rather than 72 ms and the file is 0.3% larger. FLAC is lossless at every
   # level, so the bytes the model receives decode to the same audio.
   if ffmpeg -nostdin -hide_banner -loglevel error -y -i "$wav" \
        -ac 1 -ar 16000 -c:a flac -compression_level 5 "$flac" >/dev/null 2>&1 \
      && [[ -s "$flac" ]]; then
+    t1=$(now_us)
+    trace_log "ffmpeg" "end" "elapsed_ms=$(( (t1 - t0) / 1000 ))"
+    trace_log "shrink_audio" "end" "result=flac elapsed_ms=$(( (t1 - t0) / 1000 ))"
     printf '%s' "$flac"
   else
+    t1=$(now_us)
+    trace_log "ffmpeg" "end" "elapsed_ms=$(( (t1 - t0) / 1000 )) result=failed"
+    trace_log "shrink_audio" "end" "result=wav_fallback elapsed_ms=$(( (t1 - t0) / 1000 ))"
     rm -f "$flac"
     printf '%s' "$wav"
   fi
@@ -247,7 +325,7 @@ stop_recording() {
   pid="$(recorder_pid)" || { rm -f "$STATE/pid"; say "nothing recording"; return 0; }
   rm -f "$STATE/last_error"
 
-  [[ "${QIRO_TIMING:-0}" == "1" ]] && t0="$(now_us)"
+  [[ "${QIRO_TIMING:-0}" == "1" || "${QIRO_TRACE:-0}" == "1" ]] && t0="$(now_us)"
   finalize_recorder "$pid"
   kill_strays
   rm -f "$STATE/pid"
@@ -262,7 +340,7 @@ stop_recording() {
     return 1
   fi
 
-  if [[ "${QIRO_TIMING:-0}" == "1" ]]; then
+  if [[ "${QIRO_TIMING:-0}" == "1" || "${QIRO_TRACE:-0}" == "1" ]]; then
     QIRO_T_FINALIZE_MS=$(( ($(now_us) - t0) / 1000 ))
   fi
 
@@ -280,20 +358,16 @@ stop_recording() {
 # ------------------------------------------------------------- cloud ---------
 
 transcribe() {
-  local wav="$1" endpoint model response_format=json
+  local wav="$1" endpoint model response_format=json t0 t1
   local language_arg=()
+  trace_log "transcribe" "start" "wav=$wav mode=$MODE model=$STT_MODEL"
 
   if [[ "$MODE" == "translate" ]]; then
-    # Request source-language text plus language metadata. A short text pass is
-    # only needed for non-English speech; English dictation retains the fast path.
     endpoint="$API_BASE/audio/transcriptions"
     response_format=verbose_json
     model="$STT_MODEL"
-    # Translation mode defaults to v3; preserve support for older configs that
-    # explicitly select turbo by using v3 for the multilingual recognition pass.
     [[ "$model" == "whisper-large-v3-turbo" ]] && model="whisper-large-v3"
   else
-    # transcribe mode: keep source language; optional language hint for auto-detection.
     endpoint="$API_BASE/audio/transcriptions"
     model="$STT_MODEL"
     if [[ -n "$LANGUAGE" ]]; then
@@ -302,8 +376,13 @@ transcribe() {
   fi
 
   local resp http_code api_message curl_error attempts=0
+  local t_dns t_conn t_tls t_pre t_ttfb t_tot up_bytes
   while :; do
-    if resp="$(curl -sS --connect-timeout 10 --max-time 60 -w $'\n%{http_code}' "$endpoint" \
+    trace_log "curl" "start" "endpoint=$endpoint model=$model attempts=$attempts"
+    t0=$(now_us)
+    if resp="$(curl -sS --connect-timeout 10 --max-time 60 \
+        -w $'\n%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_pretransfer} %{time_starttransfer} %{time_total} %{size_upload}' \
+        "$endpoint" \
         -H "Authorization: Bearer $GROQ_API_KEY" \
         -H 'Expect:' \
         -F "file=@$wav" \
@@ -311,9 +390,20 @@ transcribe() {
         -F "response_format=$response_format" \
         -F "temperature=0" \
         "${language_arg[@]}" 2>&1)"; then
+      t1=$(now_us)
+      read -r http_code t_dns t_conn t_tls t_pre t_ttfb t_tot up_bytes <<<"${resp##*$'\n'}"
+      resp="${resp%$'\n'*}"
+      local dns_ms conn_ms tls_ms up_ms srv_ms down_ms
+      dns_ms=$(ms_sec "$t_dns"); conn_ms=$(ms_sec "$t_conn"); tls_ms=$(ms_sec "$t_tls")
+      up_ms=$(ms_sec "$t_pre"); srv_ms=$(( $(ms_sec "$t_ttfb") - up_ms ))
+      down_ms=$(( $(ms_sec "$t_tot") - $(ms_sec "$t_ttfb") ))
+      trace_log "curl" "end" \
+        "elapsed_ms=$(( (t1 - t0) / 1000 )) http_code=$http_code dns_ms=$dns_ms connect_ms=$conn_ms tls_ms=$tls_ms upload_ms=$up_ms server_ms=$srv_ms download_ms=$down_ms upload_bytes=$up_bytes new_connection=1 attempts=$attempts"
       break
     fi
+    t1=$(now_us)
     curl_error="${resp//$GROQ_API_KEY/[redacted]}"
+    trace_log "curl" "error" "elapsed_ms=$(( (t1 - t0) / 1000 )) error=$curl_error attempts=$attempts"
     ((attempts += 1))
     if (( attempts < 3 )) && \
        [[ "$curl_error" == *"Resolving timed out"* || "$curl_error" == *"Could not resolve host"* ]]; then
@@ -323,16 +413,15 @@ transcribe() {
     fail "network error contacting Groq: ${curl_error:0:180}"
   done
 
-  http_code="${resp##*$'\n'}"
-  resp="${resp%$'\n'*}"
   if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
     api_message="$(printf '%s' "$resp" | jq -r '.error.message // .message // empty' 2>/dev/null)"
     [[ -n "$api_message" ]] || api_message="Groq request failed with HTTP $http_code: $(printf '%s' "$resp" | head -c 160)"
+    trace_log "transcribe" "api_error" "http_code=$http_code message=$api_message"
     fail "$api_message"
   fi
 
-  # Surface API errors instead of silently typing nothing.
   if printf '%s' "$resp" | jq -e '.error' >/dev/null 2>&1; then
+    trace_log "transcribe" "api_error" "message=$(printf '%s' "$resp" | jq -r '.error.message // .error')"
     fail "$(printf '%s' "$resp" | jq -r '.error.message // .error')"
   fi
 
@@ -341,6 +430,7 @@ transcribe() {
     printf '%s' "$(printf '%s' "$resp" | jq -r '.language // empty')" >"$STATE/source-language"
   fi
 
+  trace_log "transcribe" "end" "success=true"
   printf '%s' "$resp" | jq -r '.text // empty'
 }
 
@@ -434,8 +524,10 @@ local_correction() {
 }
 
 clean_text() {
-  local raw="$1"
+  local raw="$1" t0 t1
+  trace_log "clean_text" "start" "mode=$MODE level=$CLEANUP_LEVEL raw_len=${#raw}"
   if [[ "$MODE" != "translate" && "$CLEANUP_LEVEL" == "none" ]]; then
+    trace_log "clean_text" "skip" "reason=none_level"
     printf '%s' "$raw"
     return 0
   fi
@@ -473,16 +565,27 @@ clean_text() {
       }')"
 
   local out="" http_code curl_error="" attempts=0 retry_after=0.3
-  # A generous read timeout: the text pass is one round trip, and cutting it
-  # short dropped the whole dictation on a slow reply.
+  local t_dns t_conn t_tls t_pre t_ttfb t_tot up_bytes
+  trace_log "clean_text" "payload_ready" "model=$CLEANUP_MODEL payload_len=${#payload}"
   while (( attempts < 3 )); do
-    if resp="$(curl -sS --connect-timeout 4 --max-time 20 -w $'\n%{http_code}' "$API_BASE/chat/completions" \
+    trace_log "clean_text_curl" "start" "attempts=$attempts streaming=no"
+    t0=$(now_us)
+    if resp="$(curl -sS --connect-timeout 4 --max-time 20 \
+        -w $'\n%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_pretransfer} %{time_starttransfer} %{time_total} %{size_upload}' \
+        "$API_BASE/chat/completions" \
         -H "Authorization: Bearer $GROQ_API_KEY" \
         -H 'Expect:' \
         -H "Content-Type: application/json" \
         -d "$payload" 2>/dev/null)"; then
-      http_code="${resp##*$'\n'}"
+      t1=$(now_us)
+      read -r http_code t_dns t_conn t_tls t_pre t_ttfb t_tot up_bytes <<<"${resp##*$'\n'}"
       resp="${resp%$'\n'*}"
+      local dns_ms conn_ms tls_ms up_ms srv_ms down_ms
+      dns_ms=$(ms_sec "$t_dns"); conn_ms=$(ms_sec "$t_conn"); tls_ms=$(ms_sec "$t_tls")
+      up_ms=$(ms_sec "$t_pre"); srv_ms=$(( $(ms_sec "$t_ttfb") - up_ms ))
+      down_ms=$(( $(ms_sec "$t_tot") - $(ms_sec "$t_ttfb") ))
+      trace_log "clean_text_curl" "end" \
+        "elapsed_ms=$(( (t1 - t0) / 1000 )) http_code=$http_code dns_ms=$dns_ms connect_ms=$conn_ms tls_ms=$tls_ms upload_ms=$up_ms server_ms=$srv_ms download_ms=$down_ms upload_bytes=$up_bytes new_connection=1 ttft_ms=$srv_ms"
       if [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
         out="$(printf '%s' "$resp" | jq -r '.choices[0].message.content // empty' 2>/dev/null)"
         [[ -n "$out" ]] && break
@@ -490,11 +593,11 @@ clean_text() {
         curl_error="$(printf '%s' "$resp" | jq -r '.error.message // .message // empty' 2>/dev/null)"
       fi
     else
+      t1=$(now_us)
+      trace_log "clean_text_curl" "error" "elapsed_ms=$(( (t1 - t0) / 1000 ))"
       curl_error="${resp//$GROQ_API_KEY/[redacted]}"
     fi
     curl_error="${curl_error//$GROQ_API_KEY/[redacted]}"
-    # A free-tier burst answers 429; retrying 0.3 s later just burned every
-    # attempt and dropped the dictation, so wait long enough to clear it.
     if [[ "$http_code" == "429" || "$http_code" =~ ^5 ]]; then
       retry_after=1.5
     else
@@ -505,6 +608,7 @@ clean_text() {
   done
 
   if [[ -z "$out" ]]; then
+    trace_log "clean_text" "fallback" "curl_error=$curl_error"
     say "cleanup unavailable${curl_error:+ ($curl_error)}; applying local cleanup"
     if [[ "$MODE" == "translate" ]]; then
       say "translation failed; no text was inserted"
@@ -529,46 +633,49 @@ clean_text() {
 
   # Strip wrapping quotes the model may add.
   printf '%s' "$out" | sed -E '1s/^"(.*)"$/\1/'
+  trace_log "clean_text" "end" "out_len=${#out}"
 }
 
 # -------------------------------------------------------------- pipeline -----
 
 transcribe_and_insert() {
-  local wav="$1" upload raw text trc=0 timed=0 t0=0 t_whisper=0 t_cleanup=0 t_insert=0
+  local wav="$1" upload raw text trc=0 timed=0 t0=0 t_encode=0 t_whisper=0 t_cleanup=0 t_insert=0 total=0 pipeline_t0
+  trace_log "pipeline" "start" "wav=$wav mode=$MODE level=$CLEANUP_LEVEL"
 
   [[ -n "$GROQ_API_KEY" ]] || fail "no API key — set GROQ_API_KEY in $CONF"
   need curl; need jq
 
-  [[ "${QIRO_TIMING:-0}" == "1" ]] && { timed=1; t0="$(now_us)"; }
-  # Cosmetic only: fire the toast in the background so a slow notification
-  # daemon never delays the upload to Groq.
+  # A trace needs the same timings as QIRO_TIMING=1, so record them for either
+  # switch; only QIRO_TIMING prints the human-readable line at the end.
+  [[ "${QIRO_TIMING:-0}" == "1" || "${QIRO_TRACE:-0}" == "1" ]] \
+    && { timed=1; pipeline_t0="$(now_us)"; }
+  trace_log "pipeline" "notify" "state=transcribing"
   notify "Transcribing…" "sending audio to Groq" "network-transmit-receive" &
-  # Compress before the upload when ffmpeg exists; this shortens the wait
-  # without changing the audio the model receives.
+  trace_log "pipeline" "shrink_audio" "calling shrink_audio"
+  t0=$(now_us)
   upload="$(shrink_audio "$wav")"
+  t_encode=$(( ($(now_us) - t0) / 1000 ))
+  trace_log "pipeline" "transcribe" "calling transcribe"
+  t0=$(now_us)
   raw="$(transcribe "$upload")" || trc=$?
-  if (( timed )); then t_whisper=$(( ($(now_us) - t0) / 1000 )); fi
+  t_whisper=$(( ($(now_us) - t0) / 1000 ))
 
-  # Audio is never kept: drop the clip and its compressed copy as soon as it
-  # has been transcribed.
+  trace_log "pipeline" "cleanup_files" "wav=$wav upload=$upload"
   rm -f "$wav"
   [[ "$upload" == "$wav" ]] || rm -f "$upload"
 
-  # transcribe() runs in a subshell, so its own fail() only ends that subshell.
-  # Report the reason it recorded instead of blaming a silent microphone.
   if (( trc != 0 )); then
     local why
     why="$(cat "$STATE/last_error" 2>/dev/null || true)"
+    trace_log "pipeline" "transcribe_failed" "trc=$trc why=$why"
     fail "${why:-could not transcribe the audio}"
   fi
 
   if [[ -z "${raw//[[:space:]]/}" ]]; then
+    trace_log "pipeline" "no_speech" "raw='$raw'"
     fail "No speech detected"
   fi
 
-  # Whisper reports the recognized source language in verbose_json. Only
-  # non-English clips need a text translation pass; clean English keeps the
-  # original single-request path. English cleanup still uses the normal gate.
   local run_cleanup=1 source_language=""
   if [[ "$MODE" == "translate" ]]; then
     source_language="$(cat "$STATE/source-language" 2>/dev/null || true)"
@@ -581,11 +688,11 @@ transcribe_and_insert() {
           fi
         fi
         ;;
-      *) run_cleanup=1 ;; # unknown or non-English: fail safe and translate
+      *) run_cleanup=1 ;;
     esac
   elif [[ "$CLEANUP_LEVEL" != "none" ]]; then
     if [[ "${CLEANUP_ALWAYS:-0}" == "1" ]]; then
-      : # user prefers polish over speed: never skip the pass
+      :
     elif [[ "${LANGUAGE,,}" == "en" || "${LANGUAGE,,}" == "en"[-_]* ]]; then
       needs_cleanup "$raw" || run_cleanup=0
     fi
@@ -593,11 +700,10 @@ transcribe_and_insert() {
     run_cleanup=0
   fi
 
+  trace_log "pipeline" "cleanup_decision" "run_cleanup=$run_cleanup source_lang=$source_language"
   if (( run_cleanup )); then
-    [[ "${QIRO_TIMING:-0}" == "1" ]] && t0="$(now_us)"
+    if (( timed )); then t0="$(now_us)"; fi
     if ! text="$(clean_text "$raw")"; then
-      # English speech needs no translation, so a failed polish pass must not
-      # cost the dictation: insert what was recognized and note the miss.
       case "${source_language,,}" in
         english|eng|en)
           text="$raw"
@@ -617,15 +723,10 @@ transcribe_and_insert() {
     text="$raw"
   fi
 
-  # A cleanup pass that returns nothing must never swallow the dictation: fall
-  # back to the raw transcript instead of inserting an empty string.
   if [[ -z "${text//[[:space:]]/}" ]]; then
     text="$raw"
   fi
-  # A retraction the cleanup pass left in place must never be typed verbatim.
   text="$(local_correction "$text")"
-  # Drop the leading space Whisper sometimes emits and any trailing newline,
-  # so the inserted text starts exactly where the cursor is.
   text="${text#"${text%%[![:space:]]*}"}"
   text="${text%"${text##*[![:space:]]}"}"
 
@@ -633,7 +734,7 @@ transcribe_and_insert() {
   printf '[%s] RAW: %s\n[%s] OUT: %s\n\n' \
     "$stamp" "$raw" "$stamp" "$text" >>"$HISTORY/$(date +%Y-%m).log"
 
-  [[ "${QIRO_TIMING:-0}" == "1" ]] && t0="$(now_us)"
+  if (( timed )); then t0="$(now_us)"; fi
   local inserted=0
   case "$OUTPUT" in
     clipboard)
@@ -644,11 +745,11 @@ transcribe_and_insert() {
       ;;
     both)
       copy_text "$text" && inserted=1
-      type_text "$text" && inserted=1
+      if type_text "$text"; then
+        inserted=1
+      fi
       ;;
     *)
-      # Retry once after a short settle: typing immediately after the widget
-      # press could hit a compositor that had not moved focus back yet.
       if type_text "$text" || { sleep 0.12; type_text "$text"; }; then
         inserted=1
       elif copy_text "$text"; then
@@ -657,17 +758,21 @@ transcribe_and_insert() {
       fi
       ;;
   esac
-  # Never finish silently: if nothing reached the screen or the clipboard,
-  # report it so the widget shows an error instead of a fake success.
+
   if (( inserted == 0 )); then
+    trace_log "pipeline" "insert_failed" "text='$text'"
     fail "could not insert the text — install wtype, ydotool or wl-clipboard"
   fi
 
   if (( timed )); then
     t_insert=$(( ($(now_us) - t0) / 1000 ))
-    say "timing: finalize ${QIRO_T_FINALIZE_MS:-?}ms · whisper ${t_whisper}ms · cleanup ${t_cleanup}ms · insert ${t_insert}ms"
+    total=$(( ($(now_us) - pipeline_t0) / 1000 ))
+    trace_log "pipeline" "end" "total_ms=$total finalize_ms=${QIRO_T_FINALIZE_MS:-0} encode_ms=$t_encode whisper_ms=$t_whisper cleanup_ms=$t_cleanup insert_ms=$t_insert"
+    [[ "${QIRO_TIMING:-0}" == "1" ]] && \
+      say "timing: finalize ${QIRO_T_FINALIZE_MS:-?}ms · prep ${t_encode}ms · whisper ${t_whisper}ms · cleanup ${t_cleanup}ms · insert ${t_insert}ms · total ${total}ms"
   fi
 
+  trace_log "pipeline" "done" "success=true"
   say "→ $text"
 }
 

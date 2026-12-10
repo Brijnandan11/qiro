@@ -33,13 +33,15 @@ if [[ "${STUB_FAIL_CHAT:-0}" == "1" && "$url" == */chat/completions ]]; then
   echo "curl: (7) Failed to connect" >&2
   exit 7
 fi
+# Emit a curl -w line with the fields qiro's latency trace parses.
+METRICS="200 0.001 0.010 0.030 0.035 0.900 0.920 12345"
 case "$url" in
   */audio/translations|*/audio/transcriptions)
-    printf '{"text":"%s","language":"%s"}\n200' "${STUB_TEXT:-hola mundo}" "${STUB_LANGUAGE:-Spanish}" ;;
+    printf '{"text":"%s","language":"%s"}\n%s' "${STUB_TEXT:-hola mundo}" "${STUB_LANGUAGE:-Spanish}" "$METRICS" ;;
   */chat/completions)
-    printf '{"choices":[{"message":{"content":"Hello world."}}]}\n200' ;;
+    printf '{"choices":[{"message":{"content":"Hello world."}}]}\n%s' "$METRICS" ;;
   *)
-    printf '{}\n200' ;;
+    printf '{}\n%s' "$METRICS" ;;
 esac
 STUB
 chmod +x "$TMP/bin/curl"
@@ -313,6 +315,7 @@ t0="$EPOCHREALTIME"
   export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
   export XDG_RUNTIME_DIR="$PIPENV"
   export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 QIRO_TIMING=1 MODE=transcribe STT_MODEL=whisper-large-v3-turbo
+  export QIRO_TRACE=1 QIRO_AUDIT=1
   export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0
   # shellcheck disable=SC1091
   source "$APPDIR/bin/qiro" --version >/dev/null
@@ -338,6 +341,22 @@ grep -q 'RAW: hola mundo' "$HLOG" 2>/dev/null
 check "raw transcript written to history" 0 "$?" 0
 grep -q '^hola mundo$' "$STUB_TYPED" 2>/dev/null
 check "transcript typed into the focused window" 0 "$?" 0
+
+# Instrumentation must observe the real run without changing its result.
+TRACE="$PIPENV/qiro/trace.jsonl"
+[[ -s "$TRACE" ]]; check "trace.jsonl written" 0 "$?" 0
+grep -q '"phase":"pipeline","event":"end"' "$TRACE" 2>/dev/null
+check "trace records pipeline end" 0 "$?" 0
+grep -q '"phase":"curl","event":"end".*"server_ms":"865"' "$TRACE" 2>/dev/null
+check "trace splits upload from server time" 0 "$?" 0
+grep -q '"phase":"pipeline","event":"end".*"encode_ms":"' "$TRACE" 2>/dev/null
+check "trace records audio preparation" 0 "$?" 0
+grep -q '"phase":"pipeline","event":"end".*"finalize_ms":"' "$TRACE" 2>/dev/null
+check "trace records stop -> finalize" 0 "$?" 0
+grep -q '"phase":"pipeline","event":"end".*"insert_ms":"' "$TRACE" 2>/dev/null
+check "trace records insert time" 0 "$?" 0
+grep -q 'gsk_test_dummy' "$TRACE" 2>/dev/null
+check "trace never logs the API key" 1 "$?" 0
 
 # The clean English transcript in transcription mode skips the cleanup call.
 check "clean transcript skips the cleanup call" 0 "$(grep -c '/chat/completions' "$TMP/capture")" 0
