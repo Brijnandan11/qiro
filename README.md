@@ -70,6 +70,7 @@ qiro status        # recording | idle
 | `CLEANUP_ALWAYS` | `0` | set to `1` to always clean English speech, at the cost of one extra round trip |
 | `MIC_SOURCE` | system default | see `pactl list short sources` |
 | `QIRO_TIMING` | — | set to `1` to print per-stage timings (finalize, whisper, cleanup, insert) |
+| `QIRO_YDOTOOL_KEY_HOLD_MS` | `1` | ydotool key-hold duration in milliseconds; set to `20` to restore the previous ydotool default if a target app misses keystrokes |
 | `OUTPUT` | `type` | `type` / `clipboard` / `both` |
 
 By default, speech in any language is translated to English using

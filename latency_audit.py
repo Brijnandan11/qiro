@@ -67,6 +67,21 @@ def split_runs(events):
     return runs
 
 
+def load_audio_metadata(trace_path):
+    audit_path = trace_path.parent / "audit.jsonl"
+    if not audit_path.is_file():
+        return []
+    rows = []
+    for line in audit_path.read_text(errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if row.get("event") == "audio_metadata":
+            rows.append(row)
+    return rows
+
+
 def num(value, default=0):
     try:
         return int(float(value))
@@ -82,7 +97,7 @@ def last_event(events, phase, event, require=None):
     return None
 
 
-def breakdown(run):
+def breakdown(run, audio_metadata=None, run_index=0):
     """Return the measured per-phase milliseconds for one dictation cycle."""
     end = last_event(run, "pipeline", "end", require="total_ms") or {}
     out = {key: num(end.get(f"{key}_ms")) for key, _ in PHASES}
@@ -91,6 +106,16 @@ def breakdown(run):
     # feels also includes Stop -> finalize, so keep both.
     out["pipeline"] = num(end.get("total_ms"))
     out["total"] = out["finalize"] + out["pipeline"]
+    start = last_event(run, "pipeline", "start") or {}
+    decision = last_event(run, "pipeline", "cleanup_decision") or {}
+    out["mode"] = start.get("mode", "unknown")
+    out["benchmark_id"] = start.get("benchmark_id", "unset")
+    out["benchmark_language"] = start.get("benchmark_language", "unknown")
+    out["benchmark_category"] = start.get("benchmark_category", "unknown")
+    out["language"] = decision.get("source_lang", "unknown")
+    out["cleanup_ran"] = str(decision.get("run_cleanup", "unknown"))
+    out["stt_model"] = decision.get("stt_model", end.get("stt_model", "unknown"))
+    out["cleanup_reasoning"] = decision.get("cleanup_reasoning", end.get("cleanup_reasoning", "unknown"))
 
     whisper_curl = [ev for ev in run if ev.get("phase") == "curl" and ev.get("event") == "end"]
     if whisper_curl:
@@ -99,14 +124,23 @@ def breakdown(run):
         out["server"] = num(ev.get("server_ms"))
         out["tls"] = num(ev.get("tls_ms"))
         out["connect"] = num(ev.get("connect_ms"))
+        out["dns"] = num(ev.get("dns_ms"))
+        out["http_code"] = ev.get("http_code", "unknown")
         out["upload_bytes"] = num(ev.get("upload_bytes"))
+        out["connection_overhead"] = out["dns"] + out["connect"] + out["tls"]
 
     clean_curl = [ev for ev in run if ev.get("phase") == "clean_text_curl" and ev.get("event") == "end"]
     if clean_curl:
         ev = clean_curl[-1]
         out["cleanup_upload"] = num(ev.get("upload_ms"))
-        # No streaming today: "first token" is the whole completion returning.
-        out["cleanup_ttft"] = num(ev.get("ttft_ms")) or num(ev.get("server_ms"))
+        # No streaming today, so TTFT is unavailable. Keep total server time
+        # distinct instead of labelling it as first-token latency.
+        out["cleanup_server"] = num(ev.get("server_ms"))
+        out["cleanup_dns"] = num(ev.get("dns_ms"))
+        out["cleanup_connect"] = num(ev.get("connect_ms"))
+        out["cleanup_tls"] = num(ev.get("tls_ms"))
+        out["cleanup_connection_overhead"] = out["cleanup_dns"] + out["cleanup_connect"] + out["cleanup_tls"]
+        out["cleanup_http_code"] = ev.get("http_code", "unknown")
 
     for phase in ("ffmpeg", "shrink_audio", "type_text"):
         ev = last_event(run, phase, "end")
@@ -114,6 +148,9 @@ def breakdown(run):
             out[phase] = num(ev.get("elapsed_ms"))
 
     meta = next((ev for ev in run if ev.get("event") == "audio_metadata"), None)
+    if meta is None and audio_metadata:
+        if run_index < len(audio_metadata):
+            meta = audio_metadata[run_index]
     if meta:
         out["audio_seconds"] = float(meta.get("duration_sec") or 0)
         out["audio_bytes"] = num(meta.get("size_bytes"))
@@ -130,6 +167,50 @@ def pct(values, p):
     return ordered[idx]
 
 
+def stats(values):
+    values = [float(v) for v in values]
+    if not values:
+        return None
+    return {"n": len(values), "min": min(values), "mean": sum(values) / len(values),
+            "p50": pct(values, 50), "p95": pct(values, 95), "max": max(values)}
+
+
+def grouped_summary(runs, key):
+    groups = {}
+    for run in runs:
+        group = str(run.get(key, "unknown"))
+        groups.setdefault(group, []).append(run)
+    return {name: {
+        "n": len(group_runs),
+        "file_ready_to_insert_complete_ms": stats([r["total"] for r in group_runs if r.get("total")]),
+        "cleanup_runs": sum(r.get("cleanup_ran") == "1" for r in group_runs),
+        "cleanup_skips": sum(r.get("cleanup_ran") == "0" for r in group_runs),
+    } for name, group_runs in groups.items()}
+
+
+def duration_bucket(seconds):
+    if seconds is None:
+        return "unknown"
+    try:
+        duration = float(seconds)
+    except (TypeError, ValueError):
+        return "unknown"
+    if duration < 5:
+        return "short (<5s)"
+    if duration < 20:
+        return "medium (5-20s)"
+    return "long (>=20s)"
+
+
+def grouped_duration_summary(runs):
+    mapped = []
+    for run in runs:
+        copy = dict(run)
+        copy["duration_bucket"] = duration_bucket(copy.get("audio_seconds"))
+        mapped.append(copy)
+    return grouped_summary(mapped, "duration_bucket")
+
+
 def print_run(index, data):
     print(f"\nRun {index} — last measured cycle")
     print(f"  audio: {data.get('audio_seconds', 0):.2f}s "
@@ -144,10 +225,12 @@ def print_run(index, data):
         ("  ffmpeg", data.get("ffmpeg", 0)),
         ("whisper round-trip", data.get("whisper", 0)),
         ("  dns+connect+tls", data.get("connect", 0)),
+        ("  Whisper connection setup", data.get("connection_overhead", 0)),
         ("  upload", data.get("upload", 0)),
         ("  server response", data.get("server", 0)),
         ("cleanup round-trip", data.get("cleanup", 0)),
-        ("  cleanup first token*", data.get("cleanup_ttft", 0)),
+        ("  cleanup server response", data.get("cleanup_server", 0)),
+        ("  cleanup connection setup", data.get("cleanup_connection_overhead", 0)),
         ("wtype/ydotool insert", data.get("insert", 0)),
         ("pipeline (finalize -> text)", data.get("pipeline", 0)),
         ("TOTAL stop -> text", total),
@@ -155,27 +238,39 @@ def print_run(index, data):
     for label, ms in rows:
         share = f"{ms / total * 100:5.1f}%" if total and label.startswith(("audio", "whisper", "cleanup", "wtype", "pipeline", "TOTAL")) else "     "
         print(f"  {label:<24} {ms:>6} ms  {share}")
-    print("  * no streaming today: this is the full completion, not a first token")
     if data.get("upload_bytes"):
         print(f"  uploaded {data['upload_bytes']} bytes")
 
 
 def print_summary(all_runs):
-    print("\nSummary (p50 / p95 / max ms)")
+    print("\nSummary (n / min / mean / p50 / p95 / max ms)")
     for key, label in PHASES:
-        values = [num(r.get(key)) for r in all_runs if num(r.get(key))]
-        if not values:
+        result = stats([r[key] for r in all_runs if r.get(key)])
+        if not result:
             continue
-        print(f"  {label:<28} {pct(values, 50):>6} / {pct(values, 95):>6} / {max(values):>6}  (n={len(values)})")
-    uploads = [num(r.get("upload")) for r in all_runs if num(r.get("upload"))]
-    servers = [num(r.get("server")) for r in all_runs if num(r.get("server"))]
-    if uploads:
-        print(f"  {'whisper upload':<28} {pct(uploads, 50):>6} / {pct(uploads, 95):>6} / {max(uploads):>6}  (n={len(uploads)})")
-    if servers:
-        print(f"  {'whisper server':<28} {pct(servers, 50):>6} / {pct(servers, 95):>6} / {max(servers):>6}  (n={len(servers)})")
+        print(f"  {label:<28} {result['n']:>3} / {result['min']:>6.0f} / {result['mean']:>6.1f} / {result['p50']:>6.0f} / {result['p95']:>6.0f} / {result['max']:>6.0f}")
+    for key, label in (
+        ("dns", "Whisper DNS"), ("connect", "Whisper TCP"),
+        ("tls", "Whisper TLS"), ("connection_overhead", "Whisper setup total"),
+        ("upload", "Whisper upload"), ("server", "Whisper server"),
+        ("cleanup_dns", "Cleanup DNS"), ("cleanup_connect", "Cleanup TCP"),
+        ("cleanup_tls", "Cleanup TLS"),
+        ("cleanup_connection_overhead", "Cleanup setup total"),
+        ("cleanup_upload", "Cleanup upload"), ("cleanup_server", "Cleanup server"),
+    ):
+        result = stats([r[key] for r in all_runs if r.get(key) is not None])
+        if result:
+            print(f"  {label:<28} {result['n']:>3} / {result['min']:>6.0f} / {result['mean']:>6.1f} / {result['p50']:>6.0f} / {result['p95']:>6.0f} / {result['max']:>6.0f}")
     audios = [float(r.get("audio_seconds") or 0) for r in all_runs if r.get("audio_seconds")]
     if audios:
-        print(f"  {'audio length (s)':<28} {pct(audios, 50):>6.2f} / {pct(audios, 95):>6.2f} / {max(audios):>6.2f}")
+        print(f"  {'audio length (s)':<28} {len(audios):>3} / {min(audios):>6.2f} / {sum(audios)/len(audios):>6.2f} / {pct(audios, 50):>6.2f} / {pct(audios, 95):>6.2f} / {max(audios):>6.2f}")
+    total = len(all_runs)
+    skipped = sum(r.get("cleanup_ran") == "0" for r in all_runs)
+    observed = sum(r.get("cleanup_ran") in ("0", "1") for r in all_runs)
+    print(f"  cleanup skip rate: {skipped}/{observed} ({(100*skipped/observed if observed else 0):.1f}%)")
+    print(f"  grouped by mode: {json.dumps(grouped_summary(all_runs, 'mode'), sort_keys=True)}")
+    print(f"  grouped by source language: {json.dumps(grouped_summary(all_runs, 'language'), sort_keys=True)}")
+    print(f"  grouped by audio duration: {json.dumps(grouped_duration_summary(all_runs), sort_keys=True)}")
 
 
 def main():
@@ -186,14 +281,18 @@ def main():
     args = parser.parse_args()
 
     events = load_events(Path(args.file))
-    runs = [breakdown(run) for run in split_runs(events)]
+    audio_metadata = load_audio_metadata(Path(args.file))
+    run_events = split_runs(events)
+    runs = [breakdown(run, audio_metadata, index) for index, run in enumerate(run_events)]
     if not runs:
         sys.exit("trace has no completed pipeline run")
 
     if args.json:
         print(json.dumps({"runs": runs, "summary": {
-            key: [num(r.get(key)) for r in runs if num(r.get(key))] for key, _ in PHASES
-        }}, indent=2))
+            key: stats([r[key] for r in runs if r.get(key)]) for key, _ in PHASES
+        }, "groups": {"mode": grouped_summary(runs, "mode"),
+                     "language": grouped_summary(runs, "language"),
+                     "audio_duration": grouped_duration_summary(runs)}}, indent=2))
         return
 
     if not args.all:

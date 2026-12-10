@@ -25,6 +25,10 @@ if [[ "${STUB_FAIL:-0}" == "1" ]]; then
   echo "curl: (7) Failed to connect" >&2
   exit 7
 fi
+if [[ "${STUB_TIMEOUT:-0}" == "1" ]]; then
+  echo "curl: (28) Operation timed out" >&2
+  exit 28
+fi
 url=""
 for a in "$@"; do
   [[ "$a" == http* ]] && url="$a"
@@ -34,13 +38,19 @@ if [[ "${STUB_FAIL_CHAT:-0}" == "1" && "$url" == */chat/completions ]]; then
   exit 7
 fi
 # Emit a curl -w line with the fields qiro's latency trace parses.
-METRICS="200 0.001 0.010 0.030 0.035 0.900 0.920 12345"
+METRICS="${STUB_HTTP_STATUS:-200} 0.001 0.010 0.030 0.035 0.050 0.900 0.920 12345"
 case "$url" in
   */audio/translations)
     # translate_audio only reads the http_code tail; keep it a plain code.
     printf '{"text":"%s"}\n200' "${STUB_TRANSLATE_TEXT:-Translated fallback.}" ;;
   */audio/transcriptions)
-    if [[ -n "${STUB_AUDIO_JSON:-}" ]]; then
+    if [[ "${STUB_HTTP_STATUS:-200}" != "200" ]]; then
+      printf '{"error":{"message":"stub HTTP failure"}}\n%s' "$METRICS"
+    elif [[ "${STUB_ALWAYS_EMPTY:-0}" == "1" ]]; then
+      printf '{"text":"","language":"English"}\n%s' "$METRICS"
+    elif [[ "${STUB_EMPTY_FIRST:-0}" == "1" ]] && [[ "$(grep -c '^===CALL===$' "$STUB_CAPTURE")" == "1" ]]; then
+      printf '{"text":"","language":"English"}\n%s' "$METRICS"
+    elif [[ -n "${STUB_AUDIO_JSON:-}" ]]; then
       printf '%s\n%s' "$STUB_AUDIO_JSON" "$METRICS"
     else
       printf '{"text":"%s","language":"%s"}\n%s' "${STUB_TEXT:-hola mundo}" "${STUB_LANGUAGE:-Spanish}" "$METRICS"
@@ -56,14 +66,35 @@ chmod +x "$TMP/bin/curl"
 # Text-injection stub: the pipeline must really reach the focused window.
 cat >"$TMP/bin/wtype" <<'WSTUB'
 #!/usr/bin/env bash
+[[ "${STUB_TYPE_FAIL:-0}" == "1" ]] && exit 1
 [[ "${1:-}" == -- ]] && shift
 printf '%s\n' "$*" >>"$STUB_TYPED"
 WSTUB
 chmod +x "$TMP/bin/wtype"
+cat >"$TMP/bin/wl-copy" <<'CSTUB'
+#!/usr/bin/env bash
+exit 1
+CSTUB
+chmod +x "$TMP/bin/wl-copy"
+cat >"$TMP/bin/ydotool" <<'YDSTUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == type && "${2:-}" == --help ]]; then
+  printf 'Usage: type\n  -d, --key-delay=N\n  -H, --key-hold=N\n'
+  exit 0
+fi
+[[ "${STUB_TYPE_FAIL:-0}" == "1" ]] && exit 1
+[[ "${1:-}" == type ]] && shift
+for arg in "$@"; do
+  [[ "$arg" == -- ]] && break
+  printf '%s\n' "$arg"
+done >"$STUB_YDOTOOL_CAPTURE"
+YDSTUB
+chmod +x "$TMP/bin/ydotool"
 
 export PATH="$TMP/bin:$PATH"
 export STUB_CAPTURE="$TMP/capture"
 export STUB_TYPED="$TMP/typed"
+export STUB_YDOTOOL_CAPTURE="$TMP/ydotool-args"
 : >"$STUB_TYPED"
 export STUB_FAIL=0
 export STUB_FAIL_CHAT=0
@@ -104,6 +135,8 @@ section() { printf '\n== %s ==\n' "$1"; }
 section "needs_cleanup() — English"
 # expected: 0 = cleanup needed, 1 = clean
 t0="$EPOCHREALTIME"; needs_cleanup "Hello, how are you today?"; rc=$?; check "clean sentence" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "I will send the revised draft this afternoon."; rc=$?; check "clean English sentence" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "The meeting is at 3 PM."; rc=$?; check "clean English time sentence" 1 "$rc" "$(ms_since "$t0")"
 
 for filler in um uh erm hmm ah; do
   t0="$EPOCHREALTIME"; needs_cleanup "I was $filler thinking about it"; rc=$?
@@ -111,15 +144,18 @@ for filler in um uh erm hmm ah; do
 done
 
 t0="$EPOCHREALTIME"; needs_cleanup "It was, you know, fine"; rc=$?; check "filler: you know" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "Um, I think we should leave now."; rc=$?; check "English sentence with filler" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "I mean it is fine"; rc=$?; check "filler: I mean" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "It is sort of blue"; rc=$?; check "filler: sort of" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "It is kind of blue"; rc=$?; check "filler: kind of" 0 "$rc" "$(ms_since "$t0")"
 
 t0="$EPOCHREALTIME"; needs_cleanup "the the cat sat"; rc=$?; check "stuttered word" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "We should should leave soon."; rc=$?; check "English sentence with repeated word" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "a rough idea. This is a rough idea"; rc=$?; check "repeated phrase" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "I am not a human being. Actually, I am a ghost."; rc=$?; check "spoken correction" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "She do not like to play football."; rc=$?; check "subject/verb agreement" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "We need 10 persons. No no no, we need 12 persons."; rc=$?; check "no-no-no correction" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "I need 10 copies, no, 12 copies."; rc=$?; check "number self-correction" 0 "$rc" "$(ms_since "$t0")"
 
 # Situations that used to slip through the gate and type the disfluency raw.
 t0="$EPOCHREALTIME"; needs_cleanup "the, the cat sat"; rc=$?; check "stutter split by a comma" 0 "$rc" "$(ms_since "$t0")"
@@ -133,7 +169,9 @@ t0="$EPOCHREALTIME"; needs_cleanup "so like the plan is fine"; rc=$?; check "fil
 # Capitals and ordinary prose must still skip the pass.
 t0="$EPOCHREALTIME"; needs_cleanup "The meeting is at 3 PM."; rc=$?; check "clean prose still skips" 1 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "The meeting is at 10 PM, no no, 12 PM."; rc=$?; check "time correction needs cleanup" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "The meeting is at 10 PM, no, make that 12 PM."; rc=$?; check "spoken time self-correction" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup ""; rc=$?; check "empty transcript is not sent to cleanup" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "mujhe kal meeting mein jaana hai"; rc=$?; check "Hinglish-like input is conservatively cleaned" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "Send the report to Ines tomorrow."; rc=$?; check "name with capital I still skips" 1 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "Let me send it to you now."; rc=$?; check "'let me' is not a filler" 1 "$rc" "$(ms_since "$t0")"
 
@@ -340,6 +378,69 @@ out="$(transcribe "$TMP/clip.wav")"
 check "impossibly long transcript is dropped" "" "$out" 0
 unset STUB_AUDIO_JSON
 
+# Network/provider errors retain useful context without logging the key.
+section "transcribe() — timeout and HTTP error handling"
+export STUB_TIMEOUT=1
+if ( transcribe "$TMP/clip.wav" >/dev/null 2>&1 ); then timeout_rc=0; else timeout_rc=$?; fi
+check "curl timeout is surfaced as failure" 1 "$timeout_rc" 0
+grep -q 'Operation timed out' "$STATE/last_error" 2>/dev/null
+check "timeout context is preserved" 0 "$?" 0
+unset STUB_TIMEOUT
+for status in 429 503; do
+  export STUB_HTTP_STATUS="$status"
+  if ( transcribe "$TMP/clip.wav" >/dev/null 2>&1 ); then http_rc=0; else http_rc=$?; fi
+  check "HTTP $status is surfaced as failure" 1 "$http_rc" 0
+  grep -q 'stub HTTP failure' "$STATE/last_error" 2>/dev/null
+  check "HTTP $status error detail is preserved" 0 "$?" 0
+done
+unset STUB_HTTP_STATUS
+
+export STUB_ALWAYS_EMPTY=1
+: >"$STUB_CAPTURE"
+out="$(transcribe "$TMP/clip.wav")"
+check "repeated empty response remains empty" "" "$out" 0
+calls=$(grep -c '^===CALL===$' "$STUB_CAPTURE")
+check "empty response retry exhaustion stops after two calls" 2 "$calls" 0
+unset STUB_ALWAYS_EMPTY
+
+section "type_text() — low key-hold setting"
+python3 - "$XDG_RUNTIME_DIR/.ydotool_socket" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+s.close()
+PY
+if type_text "synthetic sample" >/dev/null 2>&1; then yd_rc=0; else yd_rc=$?; fi
+check "ydotool insertion succeeds with feature support" 0 "$yd_rc" 0
+grep -A1 '^-H$' "$STUB_YDOTOOL_CAPTURE" | grep -qx '1'
+check "ydotool key hold is reduced to one millisecond" 0 "$?" 0
+export QIRO_YDOTOOL_KEY_HOLD_MS=20
+type_text "synthetic sample" >/dev/null 2>&1
+grep -A1 '^-H$' "$STUB_YDOTOOL_CAPTURE" | grep -qx '20'
+check "ydotool key hold keeps a compatibility override" 0 "$?" 0
+unset QIRO_YDOTOOL_KEY_HOLD_MS
+
+section "type_text() — injection failure is reported"
+export STUB_TYPE_FAIL=1
+if type_text "synthetic insertion failure" >/dev/null 2>&1; then type_rc=0; else type_rc=$?; fi
+check "failed Wayland injection is not reported as success" 1 "$type_rc" 0
+unset STUB_TYPE_FAIL
+
+# A valid but empty provider result gets one bounded replay; only the final
+# result is returned, so the pipeline has one insertion point.
+section "transcribe() — response validation and bounded empty retry"
+: >"$STUB_CAPTURE"
+export STUB_EMPTY_FIRST=1 STUB_TEXT="Recovered words." STUB_LANGUAGE=English
+out="$(transcribe "$TMP/clip.wav")"
+check "empty response retries once and returns usable text" "Recovered words." "$out" 0
+calls=$(grep -c '^===CALL===$' "$STUB_CAPTURE")
+check "empty response retry is bounded to one retry" 2 "$calls" 0
+unset STUB_EMPTY_FIRST STUB_TEXT STUB_LANGUAGE
+export STUB_AUDIO_JSON='not-json'
+if ( transcribe "$TMP/clip.wav" >/dev/null 2>&1 ); then malformed_rc=0; else malformed_rc=$?; fi
+check "malformed response fails instead of succeeding empty" 1 "$malformed_rc" 0
+unset STUB_AUDIO_JSON
+
 # ===========================================================================
 section "config loading (load_file)"
 cat >"$TMP/cfg" <<'CFG'
@@ -375,6 +476,7 @@ t0="$EPOCHREALTIME"; bash -n ./install.sh; check "bash syntax: install.sh" 0 "$?
 t0="$EPOCHREALTIME"; bash -n ./test_qiro.sh; check "bash syntax: test_qiro.sh" 0 "$?" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; python3 -m py_compile ./bin/qiro-gui.py; check "python syntax: bin/qiro-gui.py" 0 "$?" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; python3 -m py_compile ./qiro-gui-universal.py; check "python syntax: qiro-gui-universal.py" 0 "$?" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; PYTHONPATH=benchmarks/scripts python3 -m unittest -q test_connection_reuse_experiment; check "connection reuse safety tests" 0 "$?" "$(ms_since "$t0")"
 if command -v node >/dev/null 2>&1; then
   t0="$EPOCHREALTIME"; node --check ./site/assets/site.js; check "JS syntax: site/assets/site.js" 0 "$?" "$(ms_since "$t0")"
 else
@@ -421,7 +523,8 @@ t0="$EPOCHREALTIME"
   export XDG_RUNTIME_DIR="$PIPENV"
   export GROQ_API_KEY="gsk_test_dummy" QIRO_QUIET=1 QIRO_TIMING=1 MODE=transcribe STT_MODEL=whisper-large-v3-turbo
   export QIRO_TRACE=1 QIRO_AUDIT=1
-  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0
+  export QIRO_BENCHMARK_SAMPLE_ID=synthetic-test-01 QIRO_BENCHMARK_LANGUAGE=english QIRO_BENCHMARK_CATEGORY=short
+  export STUB_CAPTURE="$TMP/capture" STUB_FAIL=0 STUB_EMPTY_FIRST=1
   # shellcheck disable=SC1091
   source "$APPDIR/bin/qiro" --version >/dev/null
   set +u
@@ -446,13 +549,15 @@ grep -q 'RAW: hola mundo' "$HLOG" 2>/dev/null
 check "raw transcript written to history" 0 "$?" 0
 grep -q '^hola mundo$' "$STUB_TYPED" 2>/dev/null
 check "transcript typed into the focused window" 0 "$?" 0
+typed_count=$(grep -xc 'hola mundo' "$STUB_TYPED" 2>/dev/null || true)
+check "successful empty-response retry inserts exactly once" 1 "$typed_count" 0
 
 # Instrumentation must observe the real run without changing its result.
 TRACE="$PIPENV/qiro/trace.jsonl"
 [[ -s "$TRACE" ]]; check "trace.jsonl written" 0 "$?" 0
 grep -q '"phase":"pipeline","event":"end"' "$TRACE" 2>/dev/null
 check "trace records pipeline end" 0 "$?" 0
-grep -q '"phase":"curl","event":"end".*"server_ms":"865"' "$TRACE" 2>/dev/null
+grep -q '"phase":"curl","event":"end".*"server_ms":"850"' "$TRACE" 2>/dev/null
 check "trace splits upload from server time" 0 "$?" 0
 grep -q '"phase":"pipeline","event":"end".*"encode_ms":"' "$TRACE" 2>/dev/null
 check "trace records audio preparation" 0 "$?" 0
@@ -462,10 +567,27 @@ grep -q '"phase":"pipeline","event":"end".*"insert_ms":"' "$TRACE" 2>/dev/null
 check "trace records insert time" 0 "$?" 0
 grep -q '"phase":"pipeline","event":"end".*"stt_model":"whisper-large-v3-turbo"' "$TRACE" 2>/dev/null
 check "trace records the STT model" 0 "$?" 0
-grep -q '"phase":"pipeline","event":"end".*"final_visible_ms":"' "$TRACE" 2>/dev/null
-check "trace records final visible text time" 0 "$?" 0
+grep -q '"phase":"pipeline","event":"end".*"file_ready_to_insert_complete_ms":"' "$TRACE" 2>/dev/null
+check "trace records file-ready to insertion-complete time" 0 "$?" 0
 grep -q 'gsk_test_dummy' "$TRACE" 2>/dev/null
 check "trace never logs the API key" 1 "$?" 0
+grep -q 'hola mundo' "$TRACE" 2>/dev/null
+check "trace never logs transcript text" 1 "$?" 0
+grep -q '"source_lang":"unknown"' "$TRACE" 2>/dev/null
+check "trace marks unavailable source language as unknown" 0 "$?" 0
+grep -q '"cleanup_reasoning":"low"' "$TRACE" 2>/dev/null
+check "trace records cleanup reasoning" 0 "$?" 0
+grep -q '"benchmark_id":"synthetic-test-01"' "$TRACE" 2>/dev/null
+check "trace records benchmark sample ID" 0 "$?" 0
+grep -q '"benchmark_language":"english"' "$TRACE" 2>/dev/null
+check "trace records benchmark language tag" 0 "$?" 0
+BENCH_CSV="$TMP/benchmark-results.csv"
+python3 benchmarks/scripts/export_results.py --trace "$TRACE" --audit "$PIPENV/qiro/audit.jsonl" --output "$BENCH_CSV" >/dev/null 2>&1
+check "benchmark exporter succeeds" 0 "$?" 0
+grep -q 'synthetic-test-01,english,unknown,short,transcribe' "$BENCH_CSV" 2>/dev/null
+check "benchmark exporter includes sample metadata" 0 "$?" 0
+grep -q 'hola mundo\|gsk_test_dummy' "$BENCH_CSV" 2>/dev/null
+check "benchmark exporter excludes transcript and API key" 1 "$?" 0
 
 # The clean English transcript in transcription mode skips the cleanup call.
 check "clean transcript skips the cleanup call" 0 "$(grep -c '/chat/completions' "$TMP/capture")" 0

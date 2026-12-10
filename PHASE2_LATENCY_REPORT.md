@@ -3,22 +3,23 @@
 Scope: the existing Groq pipeline only. No provider change, no model default
 change, no prompt rewrite, no change to push-to-talk or Wayland insertion.
 
-**Measurement status — read this first.** There is no `GROQ_API_KEY` and no
-microphone trace in the environment where this phase was implemented, so no
-real Groq request was made. All API-side numbers below are marked *estimated*
-or *unmeasured*. Local numbers were measured on this machine. The Phase 1 trace
-is still the way to settle them.
+**Measurement status — read this first.** The current runtime has no
+`$XDG_RUNTIME_DIR/qiro/trace.jsonl`, so no real dictation measurements are
+available here. API-side before/after latency, model comparisons, and cleanup
+skip rate remain unmeasured. Do not treat synthetic test timings or Phase 1
+example timings as real API measurements.
 
 ## 1. Files modified
 
 | File | Change |
 |---|---|
 | `bin/qiro` | cleanup reasoning effort, auto-detect aware cleanup gate, STT model env override, one-spawn file/history cleanup, extra trace fields |
-| `test_features.sh` | 15 new checks (gate cases, reasoning field, model override, auto-detect, Hindi/Hinglish) |
+| `test_features.sh` | cleanup-gate and behavior regression cases |
 | `README.md`, `etc/config.example` | document `QIRO_STT_MODEL` and `CLEANUP_REASONING` |
 | `PHASE2_LATENCY_REPORT.md` | this report |
+| `latency_audit.py` | report cleanup server response separately; TTFT is unavailable without streaming |
 
-Phase 1 files (`latency_audit.py`, `LATENCY_AUDIT_REPORT.md`) are unchanged.
+`LATENCY_AUDIT_REPORT.md` and Phase 1 tracing are unchanged.
 
 ## 2. Optimizations implemented
 
@@ -35,9 +36,9 @@ hidden reasoning tokens before every cleaned/translated line.
   (apart from this field), making rollback one line of config.
 - Prompt text, `max_tokens`, temperature, model and fallbacks are untouched.
 
-*Why it is safe:* the cleanup task is a short rewrite, not multi-step
-reasoning. It is still an output-quality tradeoff, so it is configurable and
-must be A/B checked against real dictations (Section 7).
+Reduced reasoning effort may affect output quality. Without real A/B
+dictations this remains a configurable, unverified tradeoff rather than a
+demonstrated safe optimization.
 
 ### B. Auto-detect now feeds the cleanup gate
 
@@ -87,8 +88,7 @@ step.) Existing fields and opt-in behavior (`QIRO_TRACE=1`) are unchanged.
 
 | Measurement | Result |
 |---|---|
-| `needs_cleanup()` clean English (18 words) | ~14 ms |
-| `needs_cleanup()` short/other inputs | ~1.3–7.7 ms |
+| `needs_cleanup()` | local test cases only; individual timings are dominated by process/test-run overhead |
 | FLAC encode, 5 s speech, ffmpeg level 0 vs 5 | 42–47 ms both; level 5 is 11 KB smaller |
 | FLAC encode, 30 s noise, levels 0/1/3/5/8 | 58/68/56/51/67 ms; size within 5% |
 | Two `date` spawns → one | 876 µs → ~440 µs |
@@ -120,7 +120,16 @@ it was not restructured because that risk buys <1% of the Stop-to-text time.
 
 ## 5. Quality and regression tests
 
-`bash test_features.sh` → **133 passed, 0 failed** (was 118).
+`bash test_features.sh` → **167 passed, 0 failed**. Tests use canned API
+responses; they validate request routing and local behavior, not real
+recognition or translation quality.
+
+Added local gate cases cover clean English, filler words, repeated words,
+number and time corrections, empty input, and romanized Hinglish. A narrow set
+of distinctive Hindi words keeps likely Hinglish from being mistaken for clean
+English when Whisper reports an English language. Ordinary English negative
+cases pass. This heuristic cannot identify every mixed-language utterance;
+unknown or detected non-English languages still take the cleanup path.
 
 New coverage:
 - gate: time correction (`10 PM, no no, 12 PM`), empty transcript;
@@ -136,10 +145,11 @@ API-key-redaction tests all still pass.
 
 ## 6. Limitations / unverified
 
-- Cleanup skip rate after the auto-detect change is not measured on real audio.
+- Cleanup skip rate after the gate change is not measured on real audio.
 - `reasoning_effort=low` output equivalence is not A/B verified. Expected to be
   identical for simple cleanup, but this is an estimate.
-- No wall-clock before/after Stop-to-text number exists for this phase.
+- No wall-clock before/after Stop-to-text number exists for this phase. The
+  trace directory contained no `trace.jsonl` when inspected.
 
 ## 7. How to verify on a real machine
 
