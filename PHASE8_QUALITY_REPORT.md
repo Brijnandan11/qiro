@@ -18,7 +18,7 @@ The similarity is an exploratory `difflib.SequenceMatcher` score over lowercased
 
 ## Preview versus final
 
-The first-window preview request sweep returned nonempty responses for all 12 one-shot language/window combinations. The script deliberately stores only response length/status/timing, not text. Therefore preview hypotheses were not compared word-for-word with either the spoken references or Qiro's final output. Nonempty preview responses are availability results, not quality results.
+The first-window preview request sweep returned nonempty responses for all 12 one-shot language/window combinations. A repeated sweep returned nonempty HTTP 200 for all 36 calls (three repeats per cell), but the script deliberately stores only response length/status/timing, not text. Therefore preview hypotheses were not compared word-for-word with either the spoken references or Qiro's final output. Nonempty preview responses are availability results, not quality results.
 
 The first four-window sweep used these sizes:
 
@@ -43,3 +43,5 @@ See [the latency report](PHASE8_LATENCY_REPORT.md) for request times. Smaller wi
 - Preview-to-final wording/revision comparison.
 - Verified text in a real target application's buffer.
 - A labeled Qiro-captured microphone session. One ambiguous take was canceled before finalization to avoid typing into an unverified focused window.
+
+The separate local tiny-model pilot also discarded its three output hypotheses. It provides latency and memory measurements only and is not a speech-quality comparison.

@@ -2,7 +2,7 @@
 
 ## Status
 
-**In progress; current acceptance is partial.** This first pass adds reproducible metadata for final stages, labels live sessions by configuration/language, and prevents cleanup retries for permanent client errors. It does not change preview defaults or speech model behavior. Real Qiro microphone timing across languages/configurations and verified application-buffer timing remain outstanding.
+**Implementation and offline/API investigations complete; product acceptance remains partial.** This phase adds reproducible metadata for final stages, labels live sessions by configuration/language, and prevents cleanup retries for permanent client errors. It does not change preview defaults or speech model behavior. Real Qiro microphone timing across languages/configurations and verified application-buffer timing remain outstanding.
 
 ## Baseline and evidence boundaries
 
@@ -49,10 +49,25 @@ One observation per language is not a median/p95 benchmark. Request time dominat
 
 The Phase 8 sweep used 12 preview API attempts and submitted 87 seconds of audio windows (29 seconds per language, including overlap). The three final captures made 6 final API attempts (3 transcription, 3 cleanup) over about 35.1 seconds of original audio. No cleanup retry occurred in these three runs. Provider billing was not available.
 
+## Repeated preview timing and local batch feasibility
+
+The same uploaded speech samples were submitted three times for each of the 12 language/window combinations (36 preview calls). Every call returned nonempty HTTP 200. Per-cell medians below use n=3 and are descriptive only; with three samples they are not p95 estimates. Transcript text was discarded by the harness.
+
+| Window / interval / overlap (s) | English median (range) ms | Hindi median (range) ms | Hinglish median (range) ms |
+|---|---:|---:|---:|
+| 10 / 8 / 2 | 920 (900–7,098) | 6,921 (5,943–7,524) | 5,739 (1,098–5,875) |
+| 8 / 6 / 2 | 5,684 (2,243–7,422) | 1,820 (1,803–5,795) | 1,435 (1,052–6,558) |
+| 6 / 4 / 2 | 5,795 (1,191–6,464) | 6,274 (762–6,397) | 859 (703–5,783) |
+| 5 / 4 / 1 | 5,684 (771–6,279) | 1,396 (972–6,404) | 6,612 (5,742–6,612) |
+
+The high within-cell spread and cross-language reversals reinforce retaining the current 10/8/2 setting until a live, reference-scored trial can assess both response timing and quality. This sweep reports API request time only; the idealized audio-fill estimate remains incomplete as an end-to-end preview measure.
+
+An isolated `whisper.cpp` multilingual tiny-model CPU batch translation pilot was run on the three provided OGG clips. The 75 MiB model was stored under `/tmp` and removed after the measurements. At two threads, runs took 2.81 s (English), 3.11 s (Hindi), and 3.22 s (Hinglish), with peak resident memory about 206 MiB for each. This measures batch translation on these short clips, not warm/cold streaming latency, sustained CPU/power impact, or quality acceptance. The hypotheses were not retained. It does not justify replacing the current final model or wiring local inference into Qiro.
+
 ## Current conclusion
 
 No provider, model, cleanup prompt, preview default, or final correction behavior changed. The only execution-path change is to stop cleanup retries immediately for permanent 4xx responses other than 429. Network failures, 429, 5xx, and empty 2xx results retain bounded retries. Qiro still keeps cleanup for non-English speech and retains its direct-translation fallback.
 
 One Qiro microphone take was started, but the session/language could not be confirmed. It was canceled before finalization, and no text was inserted. It is excluded from the timing results.
 
-Unverified: repeated Qiro microphone trials for all four configurations; a labeled live first-preview and visible-frame latency; reference-scored preview text; a robust p95; recorder-finalization-to-buffer latency; target application buffer update; and a CPU inference timing on this laptop.
+Unverified: repeated Qiro microphone trials for all four configurations; a labeled live first-preview and visible-frame latency; reference-scored preview text; a robust p95; recorder-finalization-to-buffer latency; target application buffer update; and local inference quality, warm/cold split, sustained CPU/power impact, and streaming behavior.
