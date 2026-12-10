@@ -98,6 +98,12 @@ seconds of overlapping audio submissions, plus final-pipeline requests. These
 counts do not determine monetary cost; no billable-cost estimate is included.
 To print aggregated counts and timings without transcript content, run
 `python3 benchmarks/scripts/summarize_qiro_usage.py`.
+The ledger also records final-stage timings, individual final API durations,
+and fixed cleanup-retry reason codes. It records injector completion as an
+action; it cannot confirm that the focused application's text buffer changed.
+Cleanup retries remain bounded for network errors, rate limits, provider
+errors, and empty successful responses. Permanent client errors stop retrying
+immediately.
 
 By default, speech in any language is translated to English using
 `whisper-large-v3`. Qiro reads Whisper's detected language and only makes a text

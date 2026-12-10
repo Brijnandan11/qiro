@@ -149,6 +149,25 @@ result file contains timings, HTTP statuses, sample IDs, and equality flags
 only. Use only audio approved for cloud transcription. Results with a small
 sample count are exploratory; p95 is especially coarse.
 
+## 6. Phase 8 preview-window sweep
+
+From the repository root, load Qiro's normal `.env` without printing the key,
+then run the four window settings against one labeled recording per language:
+
+```bash
+bash -c 'source ./bin/qiro --version >/dev/null; PYTHONPATH=bin python3 benchmarks/scripts/phase8_window_sweep.py \
+  --recording english=/path/to/english.ogg \
+  --recording hindi=/path/to/hindi.ogg \
+  --recording hinglish=/path/to/hinglish.ogg'
+```
+
+The helper decodes each recording locally, sends only the first configured
+window to the existing Groq preview endpoint, and prints per-attempt status,
+duration, and output character count. It never prints or stores returned
+speech text. `--repeats 3` runs three serial API requests per cell; use matching
+reference phrases and report small samples as exploratory. This measures
+request latency, not live microphone startup, UI presentation, or quality.
+
 ## Privacy
 
 Trace and audit files contain timing/audio metadata, not transcript content.

@@ -83,6 +83,7 @@ def log_metric(session_id: str, event: str, **fields: Any) -> None:
             "requests_per_minute", "average_audio_seconds_per_request",
             "preparation_duration_ms", "parse_duration_ms",
             "chunk_ready_to_request_ms",
+            "chunk_seconds", "interval_seconds", "overlap_seconds", "language_tag",
         }:
             continue
         if isinstance(value, (bool, int, float)) or (
@@ -92,7 +93,7 @@ def log_metric(session_id: str, event: str, **fields: Any) -> None:
                 "audio_unavailable", "cancelled", "configuration_invalid",
                 "missing_api_key", "ready",
             }
-        ):
+        ) or (key == "language_tag" and value in {"english", "hindi", "hinglish", "unknown"}):
             safe[key] = value
     try:
         RUNTIME.mkdir(parents=True, exist_ok=True)
@@ -430,6 +431,9 @@ def main() -> int:
         for item in args.field:
             key, sep, value = item.partition("=")
             if not sep:
+                continue
+            if key == "language_tag" and value in {"english", "hindi", "hinglish", "unknown"}:
+                fields[key] = value
                 continue
             try:
                 fields[key] = int(value)

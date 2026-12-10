@@ -182,16 +182,30 @@ preview_metric() {
 # Count only final API attempts by fixed endpoint category. Never write request
 # bodies, responses, keys, or transcript text to the metadata ledger.
 final_api_metric() {
-  local event="$1" kind="$2" status="${3:-0}" success="${4:-false}" ts
+  local event="$1" kind="$2" status="${3:-0}" success="${4:-false}" duration="${5:-0}" reason="${6:-none}" ts
   [[ -n "${QIRO_SESSION_ID:-}" && "$QIRO_SESSION_ID" =~ ^[0-9-]+$ ]] || return 0
-  [[ "$event" == final_api_request_started || "$event" == final_api_request_completed ]] || return 0
+  [[ "$event" == final_api_request_started || "$event" == final_api_request_completed || "$event" == final_api_retry_scheduled ]] || return 0
   case "$kind" in transcription|cleanup|translation) ;; *) return 0 ;; esac
   [[ "$status" =~ ^[0-9]+$ ]] || status=0
+  [[ "$duration" =~ ^[0-9]+([.][0-9]+)?$ ]] || duration=0
+  case "$reason" in none|network_error|rate_limited|provider_error|empty_response|permanent_http_error) ;; *) reason=none ;; esac
   [[ "$success" == true ]] || success=false
   ts=$(( $(now_us) * 1000 ))
   mkdir -p "$STATE" 2>/dev/null || return 0
-  printf '{"ts_ns":%s,"session_id":"%s","event":"%s","request_kind":"%s","status_code":%s,"success":%s}\n' \
-    "$ts" "$QIRO_SESSION_ID" "$event" "$kind" "$status" "$success" >>"$STATE/preview-metrics.jsonl" 2>/dev/null || true
+  printf '{"ts_ns":%s,"session_id":"%s","event":"%s","request_kind":"%s","status_code":%s,"success":%s,"duration_ms":%s,"retry_reason":"%s"}\n' \
+    "$ts" "$QIRO_SESSION_ID" "$event" "$kind" "$status" "$success" "$duration" "$reason" >>"$STATE/preview-metrics.jsonl" 2>/dev/null || true
+}
+
+final_stage_metric() {
+  local stage="$1" duration="$2" outcome="${3:-ok}" ts
+  [[ -n "${QIRO_SESSION_ID:-}" && "$QIRO_SESSION_ID" =~ ^[0-9-]+$ ]] || return 0
+  case "$stage" in stop_finalize|wav_ready|audio_encode|transcription|cleanup|local_correction|insertion_action) ;; *) return 0 ;; esac
+  case "$outcome" in ok|skipped|fallback|failed) ;; *) outcome=failed ;; esac
+  [[ "$duration" =~ ^[0-9]+([.][0-9]+)?$ ]] || duration=0
+  ts=$(( $(now_us) * 1000 ))
+  mkdir -p "$STATE" 2>/dev/null || return 0
+  printf '{"ts_ns":%s,"session_id":"%s","event":"final_stage","stage":"%s","duration_ms":%s,"outcome":"%s"}\n' \
+    "$ts" "$QIRO_SESSION_ID" "$stage" "$duration" "$outcome" >>"$STATE/preview-metrics.jsonl" 2>/dev/null || true
 }
 
 preview_gui_event() {
@@ -432,7 +446,11 @@ start_recording() {
   printf '%s' "$!" >"$STATE/pid"
   printf '%s' "$(date +%s)" >"$STATE/started"
 
-  preview_metric recording_started_at
+  preview_metric recording_started_at \
+    "chunk_seconds=$QIRO_PREVIEW_CHUNK_SECONDS" \
+    "interval_seconds=$QIRO_PREVIEW_INTERVAL_SECONDS" \
+    "overlap_seconds=$QIRO_PREVIEW_OVERLAP_SECONDS" \
+    "language_tag=${QIRO_BENCHMARK_LANGUAGE:-unknown}"
   preview_gui_event recording_start "${QIRO_LIVE_PREVIEW,,}"
   case "${QIRO_LIVE_PREVIEW,,}" in
     1|true|yes|on)
@@ -452,7 +470,7 @@ start_recording() {
 }
 
 stop_recording() {
-  local pid clip="$STATE/clip.wav" t0=0
+  local pid clip="$STATE/clip.wav" t0=0 finalize_started
   QIRO_SESSION_ID="$(cat "$STATE/session_id" 2>/dev/null || true)"
   export QIRO_SESSION_ID
   pid="$(recorder_pid)" || { rm -f "$STATE/pid"; say "nothing recording"; return 0; }
@@ -464,7 +482,9 @@ stop_recording() {
   stop_preview_worker
 
   [[ "${QIRO_TIMING:-0}" == "1" || "${QIRO_TRACE:-0}" == "1" ]] && t0="$(now_us)"
+  finalize_started="$(now_us)"
   finalize_recorder "$pid"
+  final_stage_metric stop_finalize "$(( ($(now_us) - finalize_started) / 1000 ))"
   preview_metric recording_finalized_at
   kill_strays
   rm -f "$STATE/pid"
@@ -475,6 +495,8 @@ stop_recording() {
     notify "qiro" "No audio captured" "dialog-warning"
     return 1
   }
+  preview_metric wav_available_at
+  final_stage_metric wav_ready 0
 
   local started duration
   started="$(cat "$STATE/started" 2>/dev/null || echo 0)"
@@ -577,7 +599,7 @@ transcribe() {
         "${language_arg[@]}" 2>&1)"; then
       t1=$(now_us)
       read -r http_code t_dns t_conn t_tls t_pre t_post t_ttfb t_tot up_bytes <<<"${resp##*$'\n'}"
-      final_api_metric final_api_request_completed transcription "$http_code" "$([[ "$http_code" =~ ^2[0-9][0-9]$ ]] && echo true || echo false)"
+      final_api_metric final_api_request_completed transcription "$http_code" "$([[ "$http_code" =~ ^2[0-9][0-9]$ ]] && echo true || echo false)" "$(( (t1 - t0) / 1000 ))"
       resp="${resp%$'\n'*}"
       local dns_ms conn_ms tls_ms up_ms srv_ms down_ms
       dns_ms=$(ms_sec "$t_dns")
@@ -591,7 +613,7 @@ transcribe() {
       break
     fi
     t1=$(now_us)
-    final_api_metric final_api_request_completed transcription 0 false
+    final_api_metric final_api_request_completed transcription 0 false "$(( (t1 - t0) / 1000 ))"
     curl_error="${resp//$GROQ_API_KEY/[redacted]}"
     trace_log "curl" "error" "elapsed_ms=$(( (t1 - t0) / 1000 )) attempts=$attempts"
     ((attempts += 1))
@@ -722,9 +744,10 @@ looks_romanized_hindi() {
 # and other non-English takes, which always need a second step in translate
 # mode, so a single failed chat request must not lose the dictation.
 translate_audio() {
-  local wav="$1" resp code text
+  local wav="$1" resp code text t0 t1
   trace_log "translate_audio" "start" "wav=$wav"
   final_api_metric final_api_request_started translation
+  t0="$(now_us)"
   resp="$(curl -sS --connect-timeout 10 --max-time 60 \
       -w $'\n%{http_code}' "$API_BASE/audio/translations" \
       -H "Authorization: Bearer $GROQ_API_KEY" \
@@ -733,12 +756,14 @@ translate_audio() {
       -F "model=whisper-large-v3" \
       -F "response_format=json" \
       -F "temperature=0" 2>&1)" || {
+    t1="$(now_us)"
     trace_log "translate_audio" "error" "curl_failed=true"
-    final_api_metric final_api_request_completed translation 0 false
+    final_api_metric final_api_request_completed translation 0 false "$(( (t1 - t0) / 1000 ))"
     return 1
   }
+  t1="$(now_us)"
   code="${resp##*$'\n'}"
-  final_api_metric final_api_request_completed translation "$code" "$([[ "$code" =~ ^2[0-9][0-9]$ ]] && echo true || echo false)"
+  final_api_metric final_api_request_completed translation "$code" "$([[ "$code" =~ ^2[0-9][0-9]$ ]] && echo true || echo false)" "$(( (t1 - t0) / 1000 ))"
   resp="${resp%$'\n'*}"
   if [[ ! "$code" =~ ^2[0-9][0-9]$ ]]; then
     trace_log "translate_audio" "error" "http_code=$code"
@@ -958,7 +983,7 @@ clean_text() {
         ]
       } + (if ($model | startswith("openai/gpt-oss")) then {reasoning_effort: $reasoning} else {} end))')"
 
-  local out="" http_code curl_error="" attempts=0 retry_after=0.3
+  local out="" http_code=0 curl_error="" attempts=0 retry_after=0.3 retry_reason
   local t_dns t_conn t_tls t_pre t_post t_ttfb t_tot up_bytes
   trace_log "clean_text" "payload_ready" "model=$CLEANUP_MODEL payload_len=${#payload}"
   while (( attempts < 3 )); do
@@ -974,7 +999,7 @@ clean_text() {
         -d "$payload" 2>/dev/null)"; then
       t1=$(now_us)
       read -r http_code t_dns t_conn t_tls t_pre t_post t_ttfb t_tot up_bytes <<<"${resp##*$'\n'}"
-      final_api_metric final_api_request_completed cleanup "$http_code" "$([[ "$http_code" =~ ^2[0-9][0-9]$ ]] && echo true || echo false)"
+      final_api_metric final_api_request_completed cleanup "$http_code" "$([[ "$http_code" =~ ^2[0-9][0-9]$ ]] && echo true || echo false)" "$(( (t1 - t0) / 1000 ))"
       resp="${resp%$'\n'*}"
       local dns_ms conn_ms tls_ms up_ms srv_ms down_ms
       dns_ms=$(ms_sec "$t_dns")
@@ -993,18 +1018,35 @@ clean_text() {
       fi
     else
       t1=$(now_us)
-      final_api_metric final_api_request_completed cleanup 0 false
+      http_code=0
+      final_api_metric final_api_request_completed cleanup 0 false "$(( (t1 - t0) / 1000 ))"
       trace_log "clean_text_curl" "error" "elapsed_ms=$(( (t1 - t0) / 1000 ))"
       curl_error="${resp//$GROQ_API_KEY/[redacted]}"
     fi
     curl_error="${curl_error//$GROQ_API_KEY/[redacted]}"
-    if [[ "$http_code" == "429" || "$http_code" =~ ^5 ]]; then
+    retry_reason=
+    if (( http_code == 0 )); then
+      retry_reason=network_error
+    elif [[ "$http_code" == "429" ]]; then
+      retry_reason=rate_limited
       retry_after=1.5
+    elif [[ "$http_code" =~ ^5[0-9][0-9]$ ]]; then
+      retry_reason=provider_error
+      retry_after=1.5
+    elif [[ "$http_code" =~ ^2[0-9][0-9]$ && -z "$out" ]]; then
+      retry_reason=empty_response
     else
-      retry_after=0.3
+      retry_reason=permanent_http_error
     fi
     ((attempts += 1))
-    if (( attempts < 3 )); then sleep "$retry_after"; fi
+    if (( attempts < 3 )) && [[ "$retry_reason" != permanent_http_error ]]; then
+      trace_log "clean_text" "retry_scheduled" "attempt=$attempts reason=$retry_reason"
+      final_api_metric final_api_retry_scheduled cleanup "$http_code" false 0 "$retry_reason"
+      sleep "$retry_after"
+    else
+      [[ "$retry_reason" == permanent_http_error ]] && trace_log "clean_text" "retry_skipped" "attempt=$attempts reason=$retry_reason http_code=$http_code"
+      break
+    fi
   done
 
   if [[ -n "$out" ]] && ! cleanup_output_is_usable "$out" "$raw"; then
@@ -1058,18 +1100,20 @@ transcribe_and_insert() {
 
   # A trace needs the same timings as QIRO_TIMING=1, so record them for either
   # switch; only QIRO_TIMING prints the human-readable line at the end.
-  [[ "${QIRO_TIMING:-0}" == "1" || "${QIRO_TRACE:-0}" == "1" ]] \
-    && { timed=1; pipeline_t0="$(now_us)"; }
+  pipeline_t0="$(now_us)"
+  [[ "${QIRO_TIMING:-0}" == "1" || "${QIRO_TRACE:-0}" == "1" ]] && timed=1
   trace_log "pipeline" "notify" "state=transcribing"
   notify "Transcribing…" "sending audio to Groq" "network-transmit-receive" &
   trace_log "pipeline" "shrink_audio" "calling shrink_audio"
   t0=$(now_us)
   upload="$(shrink_audio "$wav")"
   t_encode=$(( ($(now_us) - t0) / 1000 ))
+  final_stage_metric audio_encode "$t_encode"
   trace_log "pipeline" "transcribe" "calling transcribe"
   t0=$(now_us)
   raw="$(transcribe "$upload")" || trc=$?
   t_whisper=$(( ($(now_us) - t0) / 1000 ))
+  final_stage_metric transcription "$t_whisper" "$([[ "$trc" == 0 ]] && echo ok || echo failed)"
   preview_metric final_transcription_completed_at
 
   # Keep the audio until cleanup has finished: when the cleanup model fails on
@@ -1130,7 +1174,7 @@ transcribe_and_insert() {
     "run_cleanup=$run_cleanup" "source_lang=${source_language:-unknown}" \
     "mode=$MODE" "stt_model=$STT_MODEL" "cleanup_reasoning=$CLEANUP_REASONING"
   if (( run_cleanup )); then
-    if (( timed )); then t0="$(now_us)"; fi
+    t0="$(now_us)"
     if ! text="$(clean_text "$raw")"; then
       case "${source_language,,}" in
         english|eng|en)
@@ -1152,12 +1196,14 @@ transcribe_and_insert() {
           ;;
       esac
     fi
-    if (( timed )); then t_cleanup=$(( ($(now_us) - t0) / 1000 )); fi
+    t_cleanup=$(( ($(now_us) - t0) / 1000 ))
+    final_stage_metric cleanup "$t_cleanup" "$([[ -n "${text:-}" ]] && echo ok || echo fallback)"
     if [[ "$CLEANUP_LEVEL" == "light" && "$MODE" == "transcribe" ]]; then
       say "clean transcript, applied cleanup"
     fi
   else
     text="$raw"
+    final_stage_metric cleanup 0 skipped
   fi
 
   preview_metric final_cleanup_completed_at
@@ -1167,7 +1213,9 @@ transcribe_and_insert() {
   if [[ -z "${text//[[:space:]]/}" ]]; then
     text="$raw"
   fi
+  t0="$(now_us)"
   text="$(local_correction "$text")"
+  final_stage_metric local_correction "$(( ($(now_us) - t0) / 1000 ))"
   text="${text#"${text%%[![:space:]]*}"}"
   text="${text%"${text##*[![:space:]]}"}"
 
@@ -1176,7 +1224,7 @@ transcribe_and_insert() {
   printf '[%s] RAW: %s\n[%s] OUT: %s\n\n' \
     "$stamp" "$raw" "$stamp" "$text" >>"$HISTORY/${stamp:0:7}.log"
 
-  if (( timed )); then t0="$(now_us)"; fi
+  t0="$(now_us)"
   local inserted=0 insert_method=none retry_sleep_ms=0
   case "$OUTPUT" in
     clipboard)
@@ -1222,6 +1270,7 @@ transcribe_and_insert() {
     fail "could not insert the text — install wtype, ydotool or wl-clipboard"
   fi
 
+  final_stage_metric insertion_action "$(( ($(now_us) - t0) / 1000 ))"
   preview_metric final_insert_completed_at
   preview_gui_event preview_final true
 

@@ -56,7 +56,11 @@ case "$url" in
       printf '{"text":"%s","language":"%s"}\n%s' "${STUB_TEXT:-hola mundo}" "${STUB_LANGUAGE:-Spanish}" "$METRICS"
     fi ;;
   */chat/completions)
-    printf '{"choices":[{"message":{"content":"%s"}}]}\n%s' "${STUB_CHAT_TEXT:-Hello world.}" "$METRICS" ;;
+    if [[ "${STUB_CHAT_STATUS:-200}" != "200" ]]; then
+      printf '{"error":{"message":"stub chat failure"}}\n%s' "${STUB_CHAT_STATUS} ${METRICS#* }"
+    else
+      printf '{"choices":[{"message":{"content":"%s"}}]}\n%s' "${STUB_CHAT_TEXT:-Hello world.}" "$METRICS"
+    fi ;;
   *)
     printf '{}\n%s' "$METRICS" ;;
 esac
@@ -252,6 +256,15 @@ t0="$EPOCHREALTIME"; out="$(clean_text "你好")"; rc=$?; ms="$(ms_since "$t0")"
 check "translation API failure returns an error" 1 "$rc" "$ms"
 check "translation API failure does not return source text" "" "$out" 0
 STUB_FAIL_CHAT=0
+
+section "clean_text() — permanent client errors do not retry"
+MODE="transcribe"; CLEANUP_LEVEL="light"; export STUB_CHAT_STATUS=401
+: >"$STUB_CAPTURE"
+out="$(clean_text "um hello world")"
+calls="$(grep -c '/chat/completions' "$STUB_CAPTURE" || true)"
+check "HTTP 401 cleanup falls back safely" "hello world" "$out" 0
+check "permanent HTTP 401 cleanup uses one request" 1 "$calls" 0
+unset STUB_CHAT_STATUS
 
 # ===========================================================================
 section "clean_text() — API failure falls back to local sed"
@@ -581,6 +594,12 @@ api_started=$(grep -c '"event":"final_api_request_started"' "$API_METRICS" 2>/de
 api_completed=$(grep -c '"event":"final_api_request_completed"' "$API_METRICS" 2>/dev/null || true)
 [[ "$api_started" -ge 1 && "$api_started" == "$api_completed" ]]
 check "final API attempts are counted separately" 0 "$?" 0
+grep -q '"event":"final_stage","stage":"audio_encode"' "$API_METRICS" 2>/dev/null
+check "metadata includes final audio preparation stage" 0 "$?" 0
+grep -q '"event":"final_stage","stage":"insertion_action"' "$API_METRICS" 2>/dev/null
+check "metadata includes insertion action stage" 0 "$?" 0
+grep -q '"duration_ms":' "$API_METRICS" 2>/dev/null
+check "API metadata includes request durations" 0 "$?" 0
 grep -q 'gsk_test_dummy\|hola mundo' "$API_METRICS" 2>/dev/null
 check "API metadata excludes key and transcript" 1 "$?" 0
 grep -q '"source_lang":"unknown"' "$TRACE" 2>/dev/null

@@ -144,10 +144,14 @@ class MetadataTests(unittest.TestCase):
                 preview.log_metric(
                     "session-1", "preview_usage", request_count=2, success_count=2,
                     failure_count=0, audio_seconds_total=18.0, requests_per_minute=7.0,
+                    chunk_seconds=10, interval_seconds=8, overlap_seconds=2,
+                    language_tag="hinglish",
                     transcript="private words", api_key="secret",
                 )
                 row = json.loads((root / "metrics.jsonl").read_text())
         self.assertEqual(row["audio_seconds_total"], 18.0)
+        self.assertEqual(row["chunk_seconds"], 10)
+        self.assertEqual(row["language_tag"], "hinglish")
         self.assertNotIn("transcript", row)
         self.assertNotIn("api_key", row)
 
@@ -161,13 +165,18 @@ class MetadataTests(unittest.TestCase):
                 {"session_id":"s1","event":"preview_usage","request_count":1,"success_count":1,
                  "failure_count":0,"cancelled_count":0,"audio_seconds_total":10.0,
                  "average_audio_seconds_per_request":10.0,"requests_per_minute":7.5},
-                {"session_id":"s1","event":"final_api_request_completed","request_kind":"transcription","success":True},
+                {"session_id":"s1","event":"final_api_request_completed","request_kind":"transcription","success":True,"duration_ms":1200},
+                {"session_id":"s1","event":"final_api_retry_scheduled","request_kind":"cleanup","retry_reason":"rate_limited"},
+                {"session_id":"s1","event":"final_stage","stage":"audio_encode","duration_ms":35,"outcome":"ok"},
             ]
             path.write_text("\n".join(json.dumps(row) for row in rows))
             groups = usage_summary.read_sessions(path)
             summary = usage_summary.summarize("s1", groups["s1"])
         self.assertIn("audio_seconds_requested=10.0", summary)
         self.assertIn("final_api=transcription=1/1", summary)
+        self.assertIn("audio_encode=35ms/ok", summary)
+        self.assertIn("retry_reasons=rate_limited:1", summary)
+        self.assertIn("transcription_request_p95_ms=NA", summary)
         self.assertNotIn("private", summary)
 
 
