@@ -94,7 +94,7 @@ def create_rows(trace_rows, audit_rows):
             "whisper_upload_ms": n(whisper, "upload_ms"),
             "whisper_upload_bytes": n(whisper, "upload_bytes"),
             "whisper_server_ms": n(whisper, "server_ms"),
-            "whisper_total_ms": n(end, "whisper_ms") or n(whisper, "elapsed_ms"),
+            "whisper_total_ms": n(end, "transcribe_ms") or n(end, "whisper_ms") or n(whisper, "elapsed_ms"),
             "audio_encoding_ms": n(end, "encode_ms"),
             "cleanup_dns_ms": n(cleanup, "dns_ms"),
             "cleanup_connect_ms": n(cleanup, "connect_ms"),

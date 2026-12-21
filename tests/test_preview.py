@@ -1,3 +1,6 @@
+import asyncio
+import base64
+import contextlib
 import io
 import json
 import os
@@ -12,6 +15,8 @@ import unittest
 import wave
 from pathlib import Path
 from unittest.mock import patch
+
+import websockets
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 import qiro_preview as preview
@@ -101,44 +106,222 @@ class SessionOrderingTests(unittest.TestCase):
         self.assertNotIn("clean_text(", handler)
 
 
-class PreviewRequestTests(unittest.TestCase):
-    class FakeProcess:
-        def __init__(self, stdout, returncode=0):
-            self.stdout = stdout
-            self.returncode = returncode
+class GeminiLiveTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.events = []
+        self.metrics = []
+        self.received = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._stack = contextlib.AsyncExitStack()
 
-        def communicate(self, input=None, timeout=None):
-            return self.stdout, b""
+    async def asyncTearDown(self):
+        preview.STOP_REQUESTED = False
+        await self._stack.aclose()
+        self.tmp.cleanup()
 
-    def request(self, stdout, returncode=0):
-        with patch.object(preview.subprocess, "Popen", return_value=self.FakeProcess(stdout, returncode)):
-            return preview.translate_chunk(pcm_wav(), "test-key", 20)
+    async def launch(self, audio_path, handler, session_id="test-session"):
+        server = await self._stack.enter_async_context(websockets.serve(handler, "127.0.0.1", 0))
+        port = server.sockets[0].getsockname()[1]
+        runtime = self.root / "run"
+        runtime.mkdir(parents=True, exist_ok=True)
+        self._stack.enter_context(patch.object(preview, "RUNTIME", runtime))
+        self._stack.enter_context(patch.object(preview, "METRICS", runtime / "preview-metrics.jsonl"))
+        self._stack.enter_context(patch.object(preview, "GUI_SOCKET", runtime / "gui.sock"))
+        self._stack.enter_context(patch.object(preview, "GEMINI_LIVE_WS_URL", f"ws://127.0.0.1:{port}/"))
+        self._stack.enter_context(patch.object(preview, "send_gui_event", side_effect=lambda e: self.events.append(e) or True))
+        self._stack.enter_context(patch.object(preview, "log_metric", side_effect=lambda *a, **kw: self.metrics.append((a, kw))))
+        preview.STOP_REQUESTED = False
+        return asyncio.create_task(preview.gemini_live_worker(
+            audio_path, session_id, "AIza_test_fake", preview.PreviewConfig(timeout_seconds=5.0)
+        ))
 
-    def test_valid_empty_malformed_and_http_responses(self):
-        self.assertEqual(self.request(b'{"text":" hello "}\n200')[0], "hello")
-        self.assertEqual(self.request(b'{"text":" "}\n200')[2], "empty")
-        self.assertEqual(self.request(b"not-json\n200")[2], "malformed_json")
-        self.assertEqual(self.request(b"{}\n429")[2], "rate_limited")
-        self.assertEqual(self.request(b"{}\n500")[2], "provider_error")
-        self.assertEqual(self.request(b"{}\n503")[2], "provider_error")
+    def test_preview_uses_live_preview_model(self):
+        self.assertEqual(preview.GEMINI_MODEL, "models/gemini-3.5-transcribe-live")
 
-    def test_nonzero_curl_and_timeout(self):
-        self.assertEqual(self.request(b"{}\n200", returncode=22)[2], "curl_error")
+    async def test_streams_setup_audio_and_ordered_updates(self):
+        full = asyncio.Event()
+        pcm = pcm_wav(1)
+        expected = pcm[44:]
 
-        class TimeoutProcess:
-            returncode = -9
-            def communicate(self, input=None, timeout=None):
-                raise preview.subprocess.TimeoutExpired("curl", timeout)
-            def kill(self):
-                pass
+        async def handler(ws):
+            setup = json.loads(await ws.recv())
+            self.received.append(setup)
+            await ws.send(json.dumps({"setupComplete": {}}))
+            await ws.send(json.dumps({"serverContent": {"interimInputTranscription": {"text": "नमस्ते"}}}))
+            await ws.send(json.dumps({"serverContent": {"inputTranscription": {"text": "नमस्ते दुनिया"}}}))
+            chunks = []
+            async for raw in ws:
+                msg = json.loads(raw)
+                ri = msg.get("realtimeInput", {})
+                if isinstance(ri.get("audio"), dict):
+                    chunks.append((ri["audio"].get("mimeType"), base64.b64decode(ri["audio"]["data"])))
+                    if sum(len(data) for _, data in chunks) >= len(expected):
+                        full.set()
+                elif ri.get("audioStreamEnd"):
+                    self.received.append({"audioStreamEnd": True, "chunks": chunks})
+                    await ws.send(json.dumps({"serverContent": {"generationComplete": True}}))
+                    break
 
-        with patch.object(preview.subprocess, "Popen", return_value=TimeoutProcess()):
-            self.assertEqual(preview.translate_chunk(pcm_wav(), "test-key", 20)[2], "timeout")
+        wav = self.root / "clip.wav"
+        wav.write_bytes(pcm)
+        task = await self.launch(wav, handler)
+        await asyncio.wait_for(full.wait(), timeout=3)
+        preview.STOP_REQUESTED = True
+        await asyncio.wait_for(task, timeout=3)
 
-    def test_response_parse_duration_is_reported_separately(self):
-        result = self.request(b'{"text":"translated"}\n200')
-        self.assertEqual(result[2], "ready")
-        self.assertGreaterEqual(result[4], 0)
+        setup = self.received[0]["setup"]
+        self.assertEqual(setup["model"], preview.GEMINI_MODEL)
+        self.assertEqual(setup["generationConfig"]["responseModalities"], ["TEXT"])
+        self.assertEqual(setup["inputAudioTranscription"]["languageCodes"], [])
+        end = next(m for m in self.received if m.get("audioStreamEnd"))
+        chunks = end["chunks"]
+        self.assertGreaterEqual(len(chunks), 1)
+        self.assertEqual(b"".join(data for _, data in chunks), expected)
+        for mime, data in chunks:
+            self.assertEqual(mime, "audio/pcm;rate=16000")
+            self.assertLessEqual(len(data), preview.CHUNK_FRAMES * 2)
+        updates = [e for e in self.events if e.get("event") == "preview_update"]
+        seqs = [e["sequence"] for e in updates]
+        self.assertEqual(seqs, sorted(set(seqs)))
+        self.assertEqual(seqs[0], 1)
+        self.assertTrue(any("नमस्ते" in e["text"] for e in updates))
+        self.assertTrue(any(e.get("interim") is False for e in updates))
+        self.assertTrue(any("नमस्ते दुनिया" in e["text"] for e in updates))
+
+    async def test_growing_recording_streams_incrementally(self):
+        first, second = asyncio.Event(), asyncio.Event()
+        received = []
+
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"setupComplete": {}}))
+            async for raw in ws:
+                msg = json.loads(raw)
+                ri = msg.get("realtimeInput", {})
+                if isinstance(ri.get("audio"), dict):
+                    received.append(base64.b64decode(ri["audio"]["data"]))
+                    if len(received) == 1:
+                        first.set()
+                    if len(received) >= 2:
+                        second.set()
+                elif ri.get("audioStreamEnd"):
+                    await ws.send(json.dumps({"serverContent": {"generationComplete": True}}))
+                    break
+
+        wav = self.root / "growing.wav"
+        wav.write_bytes(preview.make_wav(b"\0\0" * 1600))
+        task = await self.launch(wav, handler)
+        await asyncio.wait_for(first.wait(), timeout=3)
+        with wav.open("ab") as stream:
+            stream.write(b"\0\0" * 1600)
+        await asyncio.wait_for(second.wait(), timeout=3)
+        preview.STOP_REQUESTED = True
+        await asyncio.wait_for(task, timeout=3)
+        self.assertEqual(len(b"".join(received)), 6400)
+
+    async def test_final_transcript_file_written_after_stream_end(self):
+        async def handler(ws):
+            setup = json.loads(await ws.recv())
+            self.received.append(setup)
+            await ws.send(json.dumps({"setupComplete": {}}))
+            sent = False
+            async for raw in ws:
+                msg = json.loads(raw)
+                ri = msg.get("realtimeInput", {})
+                if isinstance(ri.get("audio"), dict):
+                    if not sent:
+                        sent = True
+                        await ws.send(json.dumps({"serverContent": {"inputTranscription": {"text": "नमस्ते दुनिया"}}}))
+                elif ri.get("audioStreamEnd"):
+                    await ws.send(json.dumps({"serverContent": {"generationComplete": True}}))
+                    break
+
+        wav = self.root / "clip.wav"
+        wav.write_bytes(pcm_wav(1))
+        task = await self.launch(wav, handler, session_id="final-session")
+        await asyncio.sleep(0.3)
+        preview.STOP_REQUESTED = True
+        await asyncio.wait_for(task, timeout=3)
+        final = self.root / "run" / "preview-final-final-session.txt"
+        self.assertTrue(final.exists())
+        self.assertEqual(final.read_text(encoding="utf-8").strip(), "नमस्ते दुनिया")
+
+    async def test_final_transcript_file_is_not_written_when_flush_is_incomplete(self):
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"setupComplete": {}}))
+            async for raw in ws:
+                msg = json.loads(raw)
+                ri = msg.get("realtimeInput", {})
+                if isinstance(ri.get("audio"), dict):
+                    await ws.send(json.dumps({"serverContent": {"inputTranscription": {"text": "partial"}}}))
+                elif ri.get("audioStreamEnd"):
+                    await asyncio.sleep(5)
+
+        wav = self.root / "clip.wav"
+        wav.write_bytes(pcm_wav(1))
+        task = await self.launch(wav, handler, session_id="partial-session")
+        await asyncio.sleep(0.3)
+        preview.STOP_REQUESTED = True
+        await asyncio.wait_for(task, timeout=10)
+        final = self.root / "run" / "preview-final-partial-session.txt"
+        self.assertFalse(final.exists())
+
+    async def test_one_shot_transcribe_writes_spoken_language(self):
+        async def handler(ws):
+            setup = json.loads(await ws.recv())
+            self.received.append(setup)
+            await ws.send(json.dumps({"setupComplete": {}}))
+            async for raw in ws:
+                msg = json.loads(raw)
+                ri = msg.get("realtimeInput", {})
+                if not isinstance(ri.get("audio"), dict):
+                    await ws.send(json.dumps({"serverContent": {"inputTranscription": {"text": "मेरा नाम बृजनंदन है।"}}}))
+                    await ws.send(json.dumps({"serverContent": {"generationComplete": True}}))
+                    break
+
+        server = await self._stack.enter_async_context(websockets.serve(handler, "127.0.0.1", 0))
+        port = server.sockets[0].getsockname()[1]
+        self._stack.enter_context(patch.object(preview, "GEMINI_LIVE_WS_URL", f"ws://127.0.0.1:{port}/"))
+        wav = self.root / "clip.wav"
+        wav.write_bytes(pcm_wav(1))
+        text = await asyncio.wait_for(preview.gemini_transcribe_once(wav, "AIza_test_fake", timeout=5.0), timeout=6)
+        self.assertEqual(text, "मेरा नाम बृजनंदन है।")
+        setup = self.received[0]["setup"]
+        self.assertEqual(setup["generationConfig"]["responseModalities"], ["TEXT"])
+        self.assertEqual(setup["inputAudioTranscription"]["languageCodes"], [])
+
+    async def test_missing_api_key_reports_error(self):
+        old_env = os.environ.pop("GEMINI_API_KEY", None)
+        try:
+            with patch.object(preview, "send_gui_event") as send, patch.object(preview, "log_metric") as log:
+                self.assertEqual(preview.run_worker(self.root / "clip.wav", "sess"), 0)
+        finally:
+            if old_env is not None:
+                os.environ["GEMINI_API_KEY"] = old_env
+        send.assert_any_call({
+            "event": "preview_status", "session_id": "sess",
+            "status": "error", "reason": "missing_api_key",
+        })
+        log.assert_any_call("sess", "preview_request_failed", reason="missing_api_key")
+
+    async def test_setup_error_reports_failure(self):
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"error": {"message": "bad model"}}))
+            await asyncio.sleep(0.05)
+
+        wav = self.root / "clip.wav"
+        wav.write_bytes(pcm_wav(1))
+        task = await self.launch(wav, handler)
+        await asyncio.wait_for(task, timeout=3)
+        self.assertTrue(any(
+            e.get("event") == "preview_status" and e.get("status") == "error"
+            and e.get("reason") == "setup_failed"
+            for e in self.events
+        ))
+
 
 
 class MetadataTests(unittest.TestCase):
@@ -245,160 +428,6 @@ class RecordingLifecycleRaceTests(unittest.TestCase):
                     started.wait(timeout=5)
                 subprocess.run([str(repo / "bin/qiro"), "cancel"], env=env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-
-
-class ConcurrentRecordingTests(unittest.TestCase):
-    def test_recording_file_can_grow_during_active_preview_request(self):
-        entered = threading.Event()
-        release = threading.Event()
-        calls = []
-
-        def fake_translate(audio, key, timeout):
-            calls.append(audio)
-            entered.set()
-            self_outer.assertTrue(release.wait(3))
-            return "provisional", 200, "ready", 1.0, 0.01
-
-        self_outer = self
-        old_stop = preview.STOP_REQUESTED
-        old_term = signal.getsignal(signal.SIGTERM)
-        old_int = signal.getsignal(signal.SIGINT)
-        logged = []
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "clip.wav"
-            path.write_bytes(pcm_wav(5))
-            with patch.dict(os.environ, {
-                "GROQ_API_KEY": "mock-key",
-                "QIRO_PREVIEW_CHUNK_SECONDS": "5",
-                "QIRO_PREVIEW_INTERVAL_SECONDS": "3",
-                "QIRO_PREVIEW_OVERLAP_SECONDS": "2",
-            }), patch.object(preview, "translate_chunk", side_effect=fake_translate), \
-                    patch.object(preview, "send_gui_event", return_value=True), \
-                    patch.object(preview, "log_metric", side_effect=lambda *args, **kwargs: logged.append((args, kwargs))):
-                preview.STOP_REQUESTED = False
-                errors = []
-                def append_while_request_runs():
-                    if not entered.wait(3):
-                        errors.append("worker did not start its preview request")
-                        return
-                    before = path.stat().st_size
-                    with path.open("ab") as recording:
-                        recording.write(b"\0\0" * 32000)
-                        recording.flush()
-                    if path.stat().st_size <= before:
-                        errors.append("recording file did not grow")
-                    preview.STOP_REQUESTED = True
-                    release.set()
-                appender = threading.Thread(target=append_while_request_runs)
-                appender.start()
-                try:
-                    preview.run_worker(path, "session-a")
-                    appender.join(3)
-                    self.assertFalse(appender.is_alive())
-                    self.assertEqual(errors, [])
-                    self.assertEqual(len(calls), 1)
-                    usage = next(fields for args, fields in logged if args[1] == "preview_usage")
-                    self.assertEqual(usage["request_count"], 1)
-                    self.assertEqual(usage["success_count"], 1)
-                    self.assertEqual(usage["failure_count"], 0)
-                    self.assertEqual(usage["audio_seconds_total"], 5.0)
-                    self.assertEqual(usage["average_audio_seconds_per_request"], 5.0)
-                finally:
-                    preview.STOP_REQUESTED = True
-                    release.set()
-                    appender.join(3)
-                    signal.signal(signal.SIGTERM, old_term)
-                    signal.signal(signal.SIGINT, old_int)
-                    preview.STOP_REQUESTED = old_stop
-
-    def test_stop_signal_terminates_in_flight_request(self):
-        class ActiveRequest:
-            def poll(self):
-                return None
-            def terminate(self):
-                self.was_terminated = True
-
-        active = ActiveRequest()
-        old_active = preview.ACTIVE_CURL
-        old_stop = preview.STOP_REQUESTED
-        try:
-            preview.ACTIVE_CURL = active
-            preview.STOP_REQUESTED = False
-            preview._signal_stop(signal.SIGTERM, None)
-            self.assertTrue(active.was_terminated)
-            self.assertTrue(preview.STOP_REQUESTED)
-        finally:
-            preview.ACTIVE_CURL = old_active
-            preview.STOP_REQUESTED = old_stop
-
-    def test_preview_http_failure_does_not_stop_later_windows(self):
-        old_stop = preview.STOP_REQUESTED
-        old_term = signal.getsignal(signal.SIGTERM)
-        old_int = signal.getsignal(signal.SIGINT)
-        calls, events, logged = [], [], []
-        def fake_translate(audio, key, timeout):
-            calls.append(audio)
-            if len(calls) == 1:
-                return "", 429, "rate_limited", 25.0, 0.0
-            return "later window", 200, "ready", 30.0, 0.02
-        def capture(event):
-            events.append(event)
-            if event.get("event") == "preview_update": preview.STOP_REQUESTED = True
-            return True
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "clip.wav"
-            path.write_bytes(pcm_wav(12))
-            with patch.dict(os.environ, {
-                "GROQ_API_KEY": "mock-key",
-                "QIRO_PREVIEW_CHUNK_SECONDS": "5",
-                "QIRO_PREVIEW_INTERVAL_SECONDS": "3",
-                "QIRO_PREVIEW_OVERLAP_SECONDS": "2",
-            }), patch.object(preview, "translate_chunk", side_effect=fake_translate), \
-                    patch.object(preview, "send_gui_event", side_effect=capture), \
-                    patch.object(preview, "log_metric", side_effect=lambda *a, **kw: logged.append((a, kw))):
-                preview.STOP_REQUESTED = False
-                try:
-                    preview.run_worker(path, "failure-session")
-                    self.assertEqual(len(calls), 2)
-                    self.assertTrue(any(e.get("status") == "error" for e in events))
-                    self.assertEqual(sum(e.get("event") == "preview_update" for e in events), 1)
-                    usages = [fields for args, fields in logged if args[1] == "preview_usage"]
-                    self.assertEqual(usages[-1]["request_count"], 2)
-                    self.assertEqual(usages[-1]["success_count"], 1)
-                    self.assertEqual(usages[-1]["failure_count"], 1)
-                    self.assertEqual(usages[-1]["audio_seconds_total"], 10.0)
-                finally:
-                    preview.STOP_REQUESTED = old_stop
-                    signal.signal(signal.SIGTERM, old_term)
-                    signal.signal(signal.SIGINT, old_int)
-
-    def test_stop_before_first_complete_window_sends_no_request(self):
-        old_stop = preview.STOP_REQUESTED
-        old_term = signal.getsignal(signal.SIGTERM)
-        old_int = signal.getsignal(signal.SIGINT)
-        calls = []
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "clip.wav"
-            path.write_bytes(pcm_wav(1))
-            with patch.dict(os.environ, {
-                "GROQ_API_KEY": "mock-key",
-                "QIRO_PREVIEW_CHUNK_SECONDS": "5",
-                "QIRO_PREVIEW_INTERVAL_SECONDS": "3",
-                "QIRO_PREVIEW_OVERLAP_SECONDS": "2",
-            }), patch.object(preview, "translate_chunk", side_effect=lambda *a: calls.append(a)), \
-                    patch.object(preview, "send_gui_event", return_value=True), \
-                    patch.object(preview, "log_metric"):
-                preview.STOP_REQUESTED = False
-                stopper = threading.Thread(target=lambda: (time.sleep(0.2), setattr(preview, "STOP_REQUESTED", True)))
-                stopper.start()
-                try:
-                    preview.run_worker(path, "short-session")
-                    stopper.join(2)
-                    self.assertEqual(calls, [])
-                finally:
-                    preview.STOP_REQUESTED = old_stop
-                    signal.signal(signal.SIGTERM, old_term)
-                    signal.signal(signal.SIGINT, old_int)
 
 
 if __name__ == "__main__":

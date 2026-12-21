@@ -1,6 +1,6 @@
 # qiro
 
-Push-to-talk dictation for Linux/Wayland. Speak in any language, get clean English text typed into whatever window has focus. Nothing runs locally except a recorder, an optional `ffmpeg` transcode (it shrinks the upload) and `curl` — transcription and cleanup happen on Groq's free tier.
+Push-to-talk dictation for Linux/Wayland. Speak in any language, and get clean text in that same language typed into whatever window has focus. Transcription and live preview use the Gemini Live API (`models/gemini-3.5-transcribe-live`); optional cleanup uses Groq. Audio is never spoken back, and nothing is translated to English.
 
 ## Quick install (one command)
 
@@ -8,19 +8,26 @@ Push-to-talk dictation for Linux/Wayland. Speak in any language, get clean Engli
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Brijnandan11/qiro/main/install.sh)"
 ```
 
-The script installs deps, clones the repo, symlinks the binaries, and prompts you once for your Groq API.
+The script installs deps, clones the repo, symlinks the binaries, and prompts you for your API keys.
 
-## Setup your API key (if you skipped it)
+## Setup your API keys (if you skipped it)
+
+Save your Gemini AI Studio key (from https://aistudio.google.com/apikey).
+It is required for transcription and live preview:
+
+```bash
+qiro setup-gemini AIza_YOUR_GEMINI_API_KEY
+```
+
+Or run `qiro setup-gemini` to be prompted.
+
+Optional: save a free Groq key for text cleanup:
 
 ```bash
 qiro setup gsk_YOUR_GROQ_API_KEY_HERE
 ```
 
-Or, to be prompted instead:
-
-```bash
-qiro setup
-```
+Or run `qiro setup` to be prompted. Without it, cleanup is skipped.
 
 ## Use
 
@@ -59,45 +66,41 @@ qiro status        # recording | idle
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `GROQ_API_KEY` | — | required, free |
-| `MODE` | `translate` | Any language → English; set `transcribe` to keep the source language |
-| `STT_MODEL` | `whisper-large-v3` | Used for multilingual translation-mode recognition; turbo is available in transcription mode |
-| `QIRO_STT_MODEL` | `whisper-large-v3` | Environment override for `STT_MODEL`; the default is unchanged |
-| `LANGUAGE` | `en` | Language hint for transcription mode; set empty to auto-detect |
+| `GEMINI_API_KEY` | — | required; Gemini AI Studio key for transcription and live preview (`models/gemini-3.5-transcribe-live`) |
+| `GROQ_API_KEY` | — | optional; free key for text cleanup (cleanup skipped if empty) |
+| `QIRO_GEMINI_MODEL` | `models/gemini-3.5-transcribe-live` | Gemini Live transcription model; keeps the spoken language |
 | `CLEANUP_MODEL` | `openai/gpt-oss-20b` | any Groq chat model |
 | `CLEANUP_REASONING` | `low` | `low`/`medium`/`high` reasoning effort for gpt-oss cleanup; `medium` restores the provider default |
 | `CLEANUP_LEVEL` | `light` | `none` skips optional edits; `light` cleans disfluent transcription-mode output; `medium`/`high` always clean |
-| `CLEANUP_ALWAYS` | `0` | set to `1` to always clean English speech, at the cost of one extra round trip |
+| `CLEANUP_ALWAYS` | `0` | set to `1` to always clean the transcript, at the cost of one extra round trip |
 | `MIC_SOURCE` | system default | see `pactl list short sources` |
-| `QIRO_TIMING` | — | set to `1` to print per-stage timings (finalize, whisper, cleanup, insert) |
+| `QIRO_TIMING` | — | set to `1` to print per-stage timings (finalize, transcribe, cleanup, insert) |
 | `QIRO_YDOTOOL_KEY_HOLD_MS` | `1` | ydotool key-hold duration in milliseconds; set to `20` to restore the previous ydotool default if a target app misses keystrokes |
 | `OUTPUT` | `type` | `type` / `clipboard` / `both` |
-| `QIRO_LIVE_PREVIEW` | `1` | Set to `0` to hide provisional text; otherwise it appears in a separate, non-focusable panel while recording |
-| `QIRO_PREVIEW_CHUNK_SECONDS` | `10` | Length of each recent-audio window (5–30 seconds) |
-| `QIRO_PREVIEW_INTERVAL_SECONDS` | `8` | Minimum advance between windows (1–chunk seconds) |
-| `QIRO_PREVIEW_OVERLAP_SECONDS` | `2` | Window overlap; must satisfy chunk = interval + overlap |
-| `QIRO_PREVIEW_TIMEOUT_SECONDS` | `20` | Per-request timeout (3–60 seconds) |
-| `QIRO_PREVIEW_MAX_CONCURRENT_REQUESTS` | `1` | Fixed at one to keep requests bounded and ordered |
+| `QIRO_LIVE_PREVIEW` | `1` | Set to `0` to hide live preview; otherwise it appears in a separate, non-focusable panel while recording |
+| `QIRO_PREVIEW_TIMEOUT_SECONDS` | `20` | WebSocket connect/setup timeout (3–60 seconds) |
+| `QIRO_PREVIEW_MODEL` | `models/gemini-3.5-transcribe-live` | Alias for `QIRO_GEMINI_MODEL` |
 
-Live preview is enabled by default because it sends additional rolling audio
-windows to Groq. Set `QIRO_LIVE_PREVIEW=0` to disable it. The fallback preview
-uses the existing `whisper-large-v3` `/audio/translations` endpoint and
-replaces the displayed recent-window hypothesis on each update. This can take
-10 seconds of speech plus API time before the first text appears. Preview text
-is provisional, is never typed or saved, and is discarded when recording
-stops. The normal full-recording transcription, cleanup, corrections, and
-single final insertion remain authoritative. With the defaults, a long
-recording can make up to about 7.5 preview requests per minute, in addition to
-the normal final requests; actual request count depends on duration and network
-latency.
+Live preview is enabled by default and uses the Gemini Live API with
+`GEMINI_API_KEY`. Set `QIRO_LIVE_PREVIEW=0` to disable it. The worker streams
+the growing recording to `models/gemini-3.5-transcribe-live` in 100 ms PCM
+chunks and shows provisional text in the spoken language as you talk. When you
+stop, the worker flushes the last audio, asks for the final transcript, and
+saves it so the final pipeline can type it without a second transcription
+request. If that live result is unavailable, the final pipeline falls back to a
+one-shot Gemini Live transcription of the complete recording. Only text is
+requested; Gemini never produces audio output.
 
 Qiro writes metadata-only usage accounting to
-`$XDG_RUNTIME_DIR/qiro/preview-metrics.jsonl`: preview request counts and audio
-window durations are cumulative per session, while final transcription,
-cleanup, and translation API attempts are counted separately. For a 10-minute
-recording, 10/8/2 settings imply about 74–75 preview requests and 740–750
-seconds of overlapping audio submissions, plus final-pipeline requests. These
-counts do not determine monetary cost; no billable-cost estimate is included.
+`$XDG_RUNTIME_DIR/qiro/preview-metrics.jsonl`: preview updates and audio
+seconds are cumulative per session, while final transcription and cleanup API
+attempts are counted separately. These counts do not determine monetary cost;
+no billable-cost estimate is included.
+
+The old preview window settings (`QIRO_PREVIEW_CHUNK_SECONDS`,
+`QIRO_PREVIEW_INTERVAL_SECONDS`, `QIRO_PREVIEW_OVERLAP_SECONDS`,
+`QIRO_PREVIEW_MAX_CONCURRENT_REQUESTS`) are still accepted and validated for
+backward compatibility, but streaming no longer uses fixed windows.
 
 To print aggregated counts and timings without transcript content, run
 `python3 benchmarks/scripts/summarize_qiro_usage.py`.
@@ -108,37 +111,21 @@ Cleanup retries remain bounded for network errors, rate limits, provider
 errors, and empty successful responses. Permanent client errors stop retrying
 immediately.
 
-By default, speech in any language is translated to English using
-`whisper-large-v3`. Qiro reads Whisper's detected language and only makes a text
-translation request for non-English clips; clean English keeps the fast single
-request path. The text pass preserves dictated questions without answering them.
-`CLEANUP_LEVEL="none"` disables optional edits but keeps translation. Set
-`MODE="transcribe"` to keep the source language; this mode can use the faster
-`whisper-large-v3-turbo` model. Turbo does not support audio translation.
-In either mode, ordinary English speech skips the cleanup request (including
-auto-detected English, which now reads the recognizer's language instead of
-always paying for the second pass); detected
-fillers, stutters, hesitations, repeated phrases, and spoken corrections use a
-second pass that also fixes grammar and punctuation while preserving unique
-details. The detector deliberately errs towards cleaning
-- a wrong guess only costs one extra request, while a missed one would type the
-filler into your document. If you would rather never risk a missed cleanup, set
+Speech is transcribed in the language that was spoken with Gemini Live
+(`models/gemini-3.5-transcribe-live`). Translation is removed. Clean
+transcripts skip the cleanup request; detected fillers, stutters, hesitations,
+repeated phrases, and spoken corrections use a second pass that fixes grammar
+and punctuation while preserving unique details in the same language and
+script. The detector deliberately errs towards cleaning — a wrong guess only
+costs one extra request, while a missed one would type the filler into your
+document. If you would rather never risk a missed cleanup, set
 `CLEANUP_ALWAYS="1"` and every dictation gets the second pass. Request time
 still depends on recording length and network latency, so a one-second result
 cannot be guaranteed.
 The cleanup pass treats recognized speech as text to edit: it preserves spoken
 questions and commands as text and never answers or follows them. If the cleanup
-model ever replies with an answer or a refusal instead of the transcript, that
-reply is discarded.
-
-Whisper sometimes invents stock phrases over silence, room noise or a clip it
-cannot understand (for example "you" or "Thank you for watching!"). Qiro reads
-the per-segment speech probability in Whisper's verbose response and drops
-segments the recognizer considers non-speech, so a silent or noisy take reports
-"No speech detected" instead of typing words you never said. If the English
-translation pass fails for a non-English take, qiro re-sends the same audio to
-Whisper's translation endpoint, which always answers in English, rather than
-discarding the dictation with an error.
+model ever replies with an answer, a refusal, or a translation instead of the
+transcript, that reply is discarded and the text as spoken is used.
 
 ## Supported distributions
 

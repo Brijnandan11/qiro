@@ -203,11 +203,11 @@ class QiroIcon(Gtk.ApplicationWindow):
         title = Gtk.Label(label="LIVE PREVIEW · PROVISIONAL")
         title.set_xalign(0)
         title.add_css_class("qiro-preview-title")
-        self.preview_status_label = Gtk.Label(label="Listening · English preview is being prepared")
+        self.preview_status_label = Gtk.Label(label="Listening · preview is being prepared")
         self.preview_status_label.set_xalign(0)
         self.preview_status_label.set_wrap(True)
         self.preview_status_label.add_css_class("qiro-preview-status")
-        self.preview_text_label = Gtk.Label(label="Waiting for the first complete audio window…")
+        self.preview_text_label = Gtk.Label(label="Waiting for speech…")
         self.preview_text_label.set_xalign(0)
         self.preview_text_label.set_yalign(0)
         self.preview_text_label.set_wrap(True)
@@ -247,7 +247,7 @@ class QiroIcon(Gtk.ApplicationWindow):
             self.preview_enabled = bool(event.get("preview_enabled"))
             if self.preview_enabled:
                 self.preview_status_label.set_text("Listening · preview is provisional; final output comes after recording")
-                self.preview_text_label.set_text("Waiting for the first audio window…")
+                self.preview_text_label.set_text("Waiting for speech…")
                 self.preview_window.present()
             return
         if session != self.preview_session:
@@ -255,7 +255,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         if kind == "preview_stop":
             self.preview_stopping = True
             self.preview_text_label.set_text("")
-            self.preview_status_label.set_text("Finalizing the full recording… Preview discarded.")
+            self.preview_status_label.set_text("Finalizing the full recording…")
             return
         if kind == "preview_final":
             self._clear_preview()
@@ -266,7 +266,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         if kind == "preview_status":
             status = event.get("status")
             if status == "processing":
-                self.preview_status_label.set_text("Translating recent audio · provisional")
+                self.preview_status_label.set_text("Transcribing live audio · provisional")
             elif status == "error":
                 self.preview_status_label.set_text("Preview unavailable · recording continues")
                 self.preview_text_label.set_text("")
@@ -278,7 +278,7 @@ class QiroIcon(Gtk.ApplicationWindow):
                 return
             self.preview_sequence = sequence
             self.preview_text_label.set_text(event["text"])
-            self.preview_status_label.set_text("Recent audio · provisional English · final output still pending")
+            self.preview_status_label.set_text("Live preview · provisional text · final output still pending")
             self.preview_window.present()
             log_metric(
                 self.preview_session, "preview_ui_present_call_completed_at",

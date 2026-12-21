@@ -1,41 +1,46 @@
-# wispeflow configuration
-# Copy to ~/.config/wispeflow/config and fill in the key.
+# qiro configuration
+# Copy to ~/.config/qiro/config and fill in the keys.
 
 # --- required -------------------------------------------------------------
+# Gemini AI Studio key for transcription (https://aistudio.google.com/apikey).
+# Qiro uses the Gemini Live transcription model while you speak and for the
+# final transcript. Set it with: qiro setup-gemini
+GEMINI_API_KEY=""
+
+# --- optional: text cleanup ------------------------------------------------
 # Free key from https://console.groq.com/keys (no card required).
+# Cleanup removes fillers and fixes grammar, keeps the spoken language, and
+# never translates. Without this key, cleanup is skipped.
 GROQ_API_KEY=""
 
 # --- optional -------------------------------------------------------------
-# translate  = any language in, English out (default, matches Wispr Flow)
-# transcribe = keep the source language
-MODE="translate"
-
-# whisper-large-v3 supports both translation and transcription.
-# whisper-large-v3-turbo is faster but only supports transcribe mode.
-STT_MODEL="whisper-large-v3"
+# Gemini Live transcription model. Keeps the language that was spoken.
+# QIRO_GEMINI_MODEL="models/gemini-3.5-transcribe-live"
 
 # Cleanup model on Groq. openai/gpt-oss-20b is fast and on the free tier.
+# Cleanup keeps the spoken language and never translates.
 CLEANUP_MODEL="openai/gpt-oss-20b"
 
 # gpt-oss reasoning effort for cleanup: low | medium | high.
 # low is faster; medium matches the provider default and previous qiro behavior.
 CLEANUP_REASONING="low"
 
-# Light cleanup adds a model request only for disfluencies in English speech.
-# Translation mode also calls the text model for non-English clips. Set to none
-# to disable optional edits while retaining translation.
+# Light cleanup adds a model request only when the transcript looks disfluent.
+# Set to none to disable optional edits.
 CLEANUP_LEVEL="light"
 
-# Set to 1 to always clean up English speech, even when the transcript looks clean.
-# Non-English speech is translated regardless of this setting.
+# Set to 1 to always clean up the transcript, even when it looks clean.
 CLEANUP_ALWAYS=0
 
 # Microphone. Leave empty for the system default.
 # List sources with: pactl list short sources
-# Set to 1 to print per-stage timings (finalize, whisper, cleanup, insert).
-# Helps see where a slow translate run spends its time.
+# Set to 1 to print per-stage timings (finalize, transcribe, cleanup, insert).
 # QIRO_TIMING=1
 MIC_SOURCE=""
 
 # type | clipboard | both
 OUTPUT="type"
+
+# Live preview is enabled by default and uses GEMINI_API_KEY.
+# QIRO_LIVE_PREVIEW=0 disables it.
+QIRO_LIVE_PREVIEW="1"

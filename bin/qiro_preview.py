@@ -1,9 +1,22 @@
 #!/usr/bin/env python3
-"""Opt-in rolling-window English preview for Qiro's existing recording using Gemini Live API."""
+"""Real-time transcription for Qiro using the Gemini Live API.
+
+While recording, streams the growing 16 kHz mono recording to Gemini's live
+transcription model (``gemini-3.5-transcribe-live``) in 100 ms PCM chunks and
+forwards provisional text (in the spoken language) to the widget. When the
+worker is stopped, the remaining audio is flushed and the final transcript is
+written to the runtime directory so the final pipeline can use it immediately.
+
+The same module also provides a one-shot ``--transcribe`` mode for the final
+pipeline when no live session is available. Audio is only transcribed, never
+translated, and only TEXT responses are requested (no speech output).
+"""
 from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import contextlib
 import io
 import json
 import math
@@ -25,8 +38,19 @@ METRICS = RUNTIME / "preview-metrics.jsonl"
 GUI_SOCKET = RUNTIME / "gui.sock"
 STOP_REQUESTED = False
 
-GEMINI_LIVE_WS_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-GEMINI_MODEL = "models/gemini-3.5-transcribe-live"
+GEMINI_LIVE_WS_URL = (
+    "wss://generativelanguage.googleapis.com/ws/"
+    "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+)
+DEFAULT_GEMINI_MODEL = "models/gemini-3.5-transcribe-live"
+GEMINI_MODEL = (
+    os.environ.get("QIRO_GEMINI_MODEL")
+    or os.environ.get("QIRO_PREVIEW_MODEL")
+    or DEFAULT_GEMINI_MODEL
+)
+CHUNK_FRAMES = 1600  # 100 ms of 16 kHz mono PCM
+POLL_SECONDS = 0.05
+FINAL_FLUSH_SECONDS = 8.0
 
 
 @dataclass(frozen=True)
@@ -93,7 +117,8 @@ def log_metric(session_id: str, event: str, **fields: Any) -> None:
                 "timeout", "curl_error", "rate_limited", "provider_error",
                 "http_error", "malformed_json", "empty", "invalid_audio",
                 "audio_unavailable", "cancelled", "configuration_invalid",
-                "missing_api_key", "ready",
+                "missing_api_key", "ready", "setup_failed", "websocket_closed",
+                "exception",
             }
         ) or (key == "language_tag" and value in {"english", "hindi", "hinglish", "unknown"}):
             safe[key] = value
@@ -137,7 +162,7 @@ def parse_wav_layout(fd: int, file_size: int) -> tuple[int, int, int, int] | Non
     if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
         return None
     offset = 12
-    fmt: tuple[int, int, int, int] | None = None
+    fmt: tuple[int, int, int, int, int] | None = None
     while offset + 8 <= file_size:
         chunk = os.pread(fd, 8, offset)
         if len(chunk) != 8:
@@ -178,6 +203,24 @@ def make_wav(pcm: bytes, sample_rate: int = 16000, channels: int = 1, sample_wid
     return target.getvalue()
 
 
+def read_wav_pcm(path: Path) -> tuple[bytes, int]:
+    """Read a complete 16 kHz mono 16-bit WAV file into (PCM bytes, rate)."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    try:
+        size = os.fstat(fd).st_size
+        layout = parse_wav_layout(fd, size)
+        if layout is None:
+            raise ValueError("invalid_audio")
+        data_offset, frame_bytes, rate, _channels = layout
+        usable = max(0, (size - data_offset) // frame_bytes) * frame_bytes
+        pcm = os.pread(fd, usable, data_offset) if usable else b""
+        if not pcm:
+            raise ValueError("empty_audio")
+        return pcm, rate
+    finally:
+        os.close(fd)
+
+
 def accept_preview_event(
     active_session: str, last_sequence: int, event: dict[str, Any]
 ) -> tuple[bool, int]:
@@ -193,300 +236,573 @@ def accept_preview_event(
     return True, sequence
 
 
+def join_text(first: str, second: str) -> str:
+    """Join committed and interim text without gluing words together."""
+    if not first:
+        return second
+    if not second:
+        return first
+    if first[-1].isspace() or second[0].isspace():
+        return first + second
+    if second[0] in ",.!?;:，。！？；：、":
+        return first + second
+    return first + " " + second
+
+
 def _signal_stop(_signum: int, _frame: Any) -> None:
     global STOP_REQUESTED
     STOP_REQUESTED = True
 
 
+def _message_text(raw: str | bytes) -> str:
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", "replace")
+    return raw
+
+
+def _setup_message(model: str | None = None) -> dict[str, Any]:
+    """Setup that asks for text transcription only (never audio output)."""
+    return {
+        "setup": {
+            "model": model or GEMINI_MODEL,
+            "generationConfig": {"responseModalities": ["TEXT"]},
+            "inputAudioTranscription": {"languageCodes": []},
+        }
+    }
+
+
+def _audio_message(pcm: bytes, sample_rate: int) -> dict[str, Any]:
+    return {
+        "realtimeInput": {
+            "audio": {
+                "mimeType": f"audio/pcm;rate={sample_rate}",
+                "data": base64.b64encode(pcm).decode("ascii"),
+            }
+        }
+    }
+
+
+def _parse_audio_offset(value: Any) -> float:
+    if not isinstance(value, str) or not value.endswith("s"):
+        return 0.0
+    try:
+        return float(value[:-1])
+    except ValueError:
+        return 0.0
+
+
+def _final_text_path(session_id: str) -> Path:
+    return RUNTIME / f"preview-final-{session_id}.txt"
+
+
+def write_final_text(session_id: str, text: str) -> None:
+    """Atomically store the transcript assembled from Gemini final events."""
+    text = text.strip()
+    if not session_id or not text:
+        return
+    try:
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        target = _final_text_path(session_id)
+        tmp = target.with_suffix(f".tmp.{os.getpid()}")
+        tmp.write_text(text + "\n", encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError:
+        pass
+
+
+async def _connect_live(ws_url: str, timeout: float) -> Any | None:
+    """Connect while remaining responsive to STOP_REQUESTED."""
+    async def _open() -> Any:
+        return await websockets.connect(
+            ws_url,
+            open_timeout=timeout,
+            close_timeout=1,
+            ping_interval=20,
+            ping_timeout=timeout,
+        )
+
+    task = asyncio.create_task(_open())
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            if STOP_REQUESTED:
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
+                return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
+                raise asyncio.TimeoutError()
+            done, _ = await asyncio.wait({task}, timeout=min(0.05, remaining))
+            if done:
+                return task.result()
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+
+
 async def gemini_live_worker(audio_path: Path, session_id: str, api_key: str, cfg: PreviewConfig) -> int:
-    """Stream audio to Gemini Live API and emit interim/final transcriptions."""
+    """Stream the growing recording to Gemini Live and emit preview text."""
     ws_url = f"{GEMINI_LIVE_WS_URL}?key={api_key}"
-    
-    window_frames = int(round(cfg.chunk_seconds * 16000))
-    interval_frames = int(round(cfg.interval_seconds * 16000))
-    next_window_end = window_frames
-    sequence = 0
-    update_count = 0
-    revision_count = 0
-    request_count = 0
-    success_count = 0
-    failure_count = 0
-    cancelled_count = 0
-    audio_seconds_total = 0.0
-    stale_count = 0
-    last_text: str | None = None
-    first_text_recorded = False
     opened_at = time.monotonic()
     fd: int | None = None
     layout: tuple[int, int, int, int] | None = None
-    
-    # Track the current window's transcriptions
-    current_interim_text = ""
-    current_final_text = ""
-    window_started = False
-    
+    chunks_sent = 0
+    sent_frames = 0
+    sent_seconds = 0.0
+    had_error = False
+    connected = False
+    sequence = 0
+    update_count = 0
+    revision_count = 0
+    last_emitted = ""
+    committed = ""
+    interim = ""
+    stream_ended = False
+    got_generation = False
+    vad_active = False
+    max_audio_offset = 0.0
+    saw_server_event = False
+    last_server_event_at = 0.0
+    flushed_frames = 0
+    first_update_logged = False
+    flush_event = asyncio.Event()
+
     try:
-        async with websockets.connect(ws_url) as ws:
+        _final_text_path(session_id).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    def report_error(reason: str) -> None:
+        nonlocal had_error
+        had_error = True
+        log_metric(session_id, "preview_request_failed", reason=reason)
+        send_gui_event({
+            "event": "preview_status", "session_id": session_id,
+            "status": "error", "reason": reason,
+        })
+        flush_event.set()
+
+    def emit(interim_flag: bool) -> None:
+        nonlocal sequence, update_count, revision_count, last_emitted, first_update_logged
+        text = join_text(committed, interim)
+        if not text.strip() or text == last_emitted:
+            return
+        if last_emitted and text != last_emitted:
+            revision_count += 1
+            log_metric(session_id, "preview_revision_count", sequence=sequence, revision_count=revision_count)
+        last_emitted = text
+        sequence += 1
+        update_count += 1
+        log_metric(session_id, "preview_update_count", sequence=sequence, update_count=update_count)
+        if not first_update_logged:
+            first_update_logged = True
+            now = time.monotonic()
+            log_metric(session_id, "preview_first_text_at", sequence=sequence)
+            log_metric(
+                session_id, "preview_request_completed_at",
+                sequence=sequence, duration_ms=(now - opened_at) * 1000,
+            )
+        send_gui_event({
+            "event": "preview_update",
+            "session_id": session_id,
+            "sequence": sequence,
+            "text": text,
+            "window_seconds": round(sent_seconds, 2),
+            "interim": interim_flag,
+        })
+
+    async def listen(ws: Any) -> None:
+        nonlocal committed, interim, vad_active, max_audio_offset, saw_server_event
+        nonlocal got_generation, last_server_event_at
+        try:
+            async for raw in ws:
+                try:
+                    msg = json.loads(_message_text(raw))
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                saw_server_event = True
+                last_server_event_at = time.monotonic()
+                if "error" in msg:
+                    report_error("provider_error")
+                    continue
+                voice = msg.get("voiceActivity")
+                if isinstance(voice, dict):
+                    if voice.get("type") == "ACTIVITY_START":
+                        vad_active = True
+                    elif voice.get("type") == "ACTIVITY_END":
+                        vad_active = False
+                    max_audio_offset = max(max_audio_offset, _parse_audio_offset(voice.get("audioOffset")))
+                content = msg.get("serverContent")
+                if not isinstance(content, dict):
+                    continue
+                tr = content.get("interimInputTranscription")
+                if isinstance(tr, dict) and isinstance(tr.get("text"), str):
+                    interim = tr["text"]
+                    if not stream_ended:
+                        emit(True)
+                tr = content.get("inputTranscription")
+                if isinstance(tr, dict) and isinstance(tr.get("text"), str):
+                    text = tr["text"].strip()
+                    if text:
+                        committed = join_text(committed, text)
+                        interim = ""
+                        emit(False)
+                if content.get("generationComplete") or content.get("turnComplete"):
+                    got_generation = True
+                    flush_event.set()
+        except websockets.exceptions.ConnectionClosed:
+            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            report_error("exception")
+        finally:
+            flush_event.set()
+
+    try:
+        ws = await _connect_live(ws_url, cfg.timeout_seconds)
+        if ws is None:
+            return 0
+        async with ws:
+            connected = True
             log_metric(session_id, "gemini_websocket_connected")
             send_gui_event({"event": "preview_status", "session_id": session_id, "status": "connected"})
-            
-            # Send setup message
-            setup_msg = {
-                "setup": {
-                    "model": GEMINI_MODEL,
-                    "generationConfig": {
-                        "responseModalities": ["TEXT"]
-                    },
-                    "inputAudioTranscription": {},
-                    "systemInstruction": {
-                        "parts": [{"text": "You are a real-time transcription assistant. Transcribe the user's speech accurately."}]
-                    }
-                }
-            }
-            
-            await ws.send(json.dumps(setup_msg))
-            
-            # Wait for setup complete
-            response = await ws.recv()
-            msg = json.loads(response)
-            if "setupComplete" not in msg:
-                log_metric(session_id, "preview_request_failed", reason="setup_failed")
-                send_gui_event({"event": "preview_status", "session_id": session_id, "status": "error", "reason": "setup_failed"})
+
+            await ws.send(json.dumps(_setup_message()))
+
+            deadline = time.monotonic() + cfg.timeout_seconds
+            setup_complete = False
+            while not STOP_REQUESTED:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError()
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=min(0.1, remaining))
+                except asyncio.TimeoutError:
+                    continue
+                try:
+                    msg = json.loads(_message_text(raw))
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if isinstance(msg, dict) and "error" in msg:
+                    report_error("setup_failed")
+                    return 0
+                if isinstance(msg, dict) and "setupComplete" in msg:
+                    setup_complete = True
+                    break
+            if not setup_complete:
                 return 0
-            
             log_metric(session_id, "gemini_setup_complete")
             send_gui_event({"event": "preview_status", "session_id": session_id, "status": "ready"})
-            
-            # Send activityStart to begin VAD
-            await ws.send(json.dumps({"realtimeInput": {"activityStart": {}}}))
-            
-            # Create a task to listen for responses
-            async def listen_responses():
-                nonlocal current_interim_text, current_final_text, update_count, revision_count, success_count, last_text, first_text_recorded, sequence, window_started
-                async for message in ws:
-                    if STOP_REQUESTED:
-                        break
-                    try:
-                        msg = json.loads(message)
-                        if "serverContent" in msg:
-                            server_content = msg["serverContent"]
-                            
-                            # Interim transcription (partial, low-latency)
-                            if "interimInputTranscription" in server_content:
-                                transcription = server_content["interimInputTranscription"]
-                                text = transcription.get("text", "")
-                                if text:
-                                    current_interim_text = text
-                                    send_gui_event({
-                                        "event": "preview_update",
-                                        "session_id": session_id,
-                                        "sequence": sequence,
-                                        "text": text,
-                                        "window_seconds": round(cfg.chunk_seconds, 2),
-                                        "interim": True
-                                    })
-                            
-                            # Final transcription (authoritative)
-                            if "inputTranscription" in server_content:
-                                transcription = server_content["inputTranscription"]
-                                text = transcription.get("text", "")
-                                if text:
-                                    current_final_text = text
-                                    success_count += 1
-                                    
-                                    # Only emit if different from last final text
-                                    if last_text is not None and text != last_text:
-                                        revision_count += 1
-                                        log_metric(session_id, "preview_revision_count", sequence=sequence, revision_count=revision_count)
-                                    
-                                    last_text = text
-                                    update_count += 1
-                                    log_metric(session_id, "preview_update_count", sequence=sequence, update_count=update_count)
-                                    
-                                    if not first_text_recorded:
-                                        first_text_recorded = True
-                                    
-                                    send_gui_event({
-                                        "event": "preview_update",
-                                        "session_id": session_id,
-                                        "sequence": sequence,
-                                        "text": text,
-                                        "window_seconds": round(cfg.chunk_seconds, 2),
-                                        "interim": False
-                                    })
-                            
-                            # Model turn (if any response from model)
-                            if "modelTurn" in server_content:
-                                pass  # We only care about transcriptions
-                    except json.JSONDecodeError:
-                        pass
-                    except Exception:
-                        pass
-            
-            listen_task = asyncio.create_task(listen_responses())
-            
-            # Main loop: read audio from file and send in chunks
+
+            listen_task = asyncio.create_task(listen(ws))
+
             while not STOP_REQUESTED:
                 if fd is None:
                     try:
                         fd = os.open(audio_path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
                     except OSError:
                         if time.monotonic() - opened_at > 5:
-                            log_metric(session_id, "preview_request_failed", reason="audio_unavailable")
-                            send_gui_event({"event": "preview_status", "session_id": session_id, "status": "error", "reason": "audio_unavailable"})
-                            listen_task.cancel()
-                            return 0
-                        await asyncio.sleep(0.1)
+                            report_error("audio_unavailable")
+                            break
+                        await asyncio.sleep(POLL_SECONDS)
                         continue
-                
                 try:
                     stat = os.fstat(fd)
                     if layout is None:
                         layout = parse_wav_layout(fd, stat.st_size)
                     if layout is None:
                         if time.monotonic() - opened_at > 5:
-                            log_metric(session_id, "preview_request_failed", reason="audio_unavailable")
-                            send_gui_event({"event": "preview_status", "session_id": session_id, "status": "error", "reason": "audio_unavailable"})
-                            listen_task.cancel()
-                            return 0
-                        await asyncio.sleep(0.1)
+                            report_error("audio_unavailable")
+                            break
+                        await asyncio.sleep(POLL_SECONDS)
                         continue
-                    
-                    data_offset, frame_bytes, sample_rate, channels = layout
+                    data_offset, frame_bytes, sample_rate, _channels = layout
                     available = max(0, (stat.st_size - data_offset) // frame_bytes)
-                    
-                    if available < next_window_end:
-                        await asyncio.sleep(0.1)
+                    if available <= sent_frames:
+                        await asyncio.sleep(POLL_SECONDS)
                         continue
-                    
-                    pickup_monotonic_ns = time.monotonic_ns()
-                    log_metric(session_id, "preview_worker_pickup_at", sequence=sequence + 1)
-                    
-                    # The first preview uses the first full window. Later requests use
-                    # the newest complete window, skipping backlog after slow requests.
-                    end_frame = next_window_end if sequence == 0 else available
-                    start_frame = max(0, end_frame - window_frames)
-                    byte_offset = data_offset + start_frame * frame_bytes
-                    byte_count = (end_frame - start_frame) * frame_bytes
-                    pcm = os.pread(fd, byte_count, byte_offset)
-                    
-                    if len(pcm) != byte_count:
-                        await asyncio.sleep(0.05)
-                        continue
-                    
-                except (OSError, ValueError):
-                    log_metric(session_id, "preview_request_failed", reason="invalid_audio")
-                    send_gui_event({"event": "preview_status", "session_id": session_id, "status": "error", "reason": "invalid_audio"})
-                    listen_task.cancel()
-                    return 0
-                
-                sequence += 1
-                window_seconds = byte_count / frame_bytes / sample_rate
-                request_count += 1
-                audio_seconds_total += window_seconds
-                log_metric(session_id, "preview_request_count", sequence=sequence, request_count=request_count)
-                send_gui_event({"event": "preview_status", "session_id": session_id, "sequence": sequence, "status": "processing"})
-                
-                request_started_ns = time.time_ns()
-                preparation_ms = max(0.0, (time.monotonic_ns() - pickup_monotonic_ns) / 1e6)
-                log_metric(session_id, "preview_request_started_at", sequence=sequence, request_count=request_count,
-                           preparation_duration_ms=preparation_ms)
-                
-                # Send audio chunk to Gemini
-                audio_msg = {
-                    "realtimeInput": {
-                        "mediaChunks": [{
-                            "mimeType": "audio/pcm;rate=16000",
-                            "data": pcm.hex()
-                        }]
-                    }
-                }
-                
-                await ws.send(json.dumps(audio_msg))
-                window_started = True
-                current_interim_text = ""
-                current_final_text = ""
-                
-                # Wait a bit for transcription to come back
-                await asyncio.sleep(0.5)
-                
-                log_metric(session_id, "preview_response_received_at", sequence=sequence)
-                
-                if STOP_REQUESTED:
-                    if current_final_text or current_interim_text:
-                        stale_count += 1
-                        log_metric(session_id, "preview_stale_response_count", sequence=sequence, stale_count=stale_count)
+                    frames_to_send = min(CHUNK_FRAMES, available - sent_frames)
+                except ValueError:
+                    report_error("invalid_audio")
                     break
-                
-                # If we got a final transcription, count as success
-                if current_final_text:
-                    success_count += 1
-                else:
-                    failure_count += 1
-                
-                elapsed_minutes = max((time.monotonic() - opened_at) / 60.0, 1e-9)
-                log_metric(session_id, "preview_usage", sequence=sequence, request_count=request_count,
-                           success_count=success_count, failure_count=failure_count, cancelled_count=cancelled_count,
-                           audio_seconds_total=audio_seconds_total,
-                           average_audio_seconds_per_request=audio_seconds_total / request_count,
-                           requests_per_minute=request_count / elapsed_minutes)
-                
-                next_window_end = end_frame + interval_frames
-            
-            # Send activityEnd
-            await ws.send(json.dumps({"realtimeInput": {"activityEnd": {}}}))
-            
-            # Wait a bit for final transcriptions
-            await asyncio.sleep(1.0)
-            
-            listen_task.cancel()
+                except OSError:
+                    report_error("audio_unavailable")
+                    break
+
+                byte_offset = data_offset + sent_frames * frame_bytes
+                byte_count = frames_to_send * frame_bytes
+                pcm = os.pread(fd, byte_count, byte_offset)
+                if len(pcm) != byte_count:
+                    await asyncio.sleep(POLL_SECONDS)
+                    continue
+                if chunks_sent == 0:
+                    log_metric(session_id, "preview_chunk_ready_at", sequence=1)
+                    log_metric(session_id, "preview_request_started_at", sequence=1)
+                    send_gui_event({
+                        "event": "preview_status", "session_id": session_id,
+                        "sequence": 1, "status": "processing",
+                    })
+                await ws.send(json.dumps(_audio_message(pcm, sample_rate)))
+                chunks_sent += 1
+                sent_frames += frames_to_send
+                sent_seconds = sent_frames / sample_rate
+                if frames_to_send < CHUNK_FRAMES:
+                    await asyncio.sleep(POLL_SECONDS)
+
+            # Flush any audio written between the last poll and the stop, then
+            # close the audio stream and wait briefly for Gemini's final text.
+            if fd is not None and layout is not None:
+                try:
+                    stat = os.fstat(fd)
+                    data_offset, frame_bytes, sample_rate, _channels = layout
+                    available = max(0, (stat.st_size - data_offset) // frame_bytes)
+                    while sent_frames < available:
+                        frames_to_send = min(CHUNK_FRAMES, available - sent_frames)
+                        byte_offset = data_offset + sent_frames * frame_bytes
+                        byte_count = frames_to_send * frame_bytes
+                        pcm = os.pread(fd, byte_count, byte_offset)
+                        if len(pcm) != byte_count:
+                            break
+                        await ws.send(json.dumps(_audio_message(pcm, sample_rate)))
+                        chunks_sent += 1
+                        sent_frames += frames_to_send
+                        flushed_frames += frames_to_send
+                        sent_seconds = sent_frames / sample_rate
+                        await asyncio.sleep(0)
+                except (OSError, ValueError):
+                    pass
+
+            if chunks_sent:
+                flush_event.clear()
+                stream_ended = True
+                with contextlib.suppress(Exception):
+                    await ws.send(json.dumps({"realtimeInput": {"audioStreamEnd": True}}))
+                # Gemini sends final text per utterance. If it already finished
+                # while we were speaking, nothing new comes after streamEnd;
+                # otherwise wait until its audio offset is near the end, or
+                # until the stream has been quiet long enough.
+                settle_deadline = time.monotonic() + FINAL_FLUSH_SECONDS
+                while time.monotonic() < settle_deadline:
+                    quiet = time.monotonic() - last_server_event_at
+                    if max_audio_offset > 0:
+                        caught_up = (
+                            max_audio_offset >= sent_seconds - 0.75
+                            and not vad_active
+                        )
+                        if caught_up and quiet >= 0.25:
+                            break
+                        if (
+                            got_generation and quiet >= 0.8
+                            and not vad_active and not interim.strip()
+                        ):
+                            break
+                    elif got_generation and quiet >= 0.25:
+                        break
+                    await asyncio.sleep(0.02)
+                await asyncio.sleep(0)
+
+            quiet = time.monotonic() - last_server_event_at
+            ready = False
+            if max_audio_offset > 0:
+                caught_up = max_audio_offset >= sent_seconds - 0.75 and not vad_active
+                ready = (caught_up and quiet >= 0.25) or (
+                    got_generation and quiet >= 0.8
+                    and not vad_active and not interim.strip()
+                )
+            elif got_generation and quiet >= 0.25:
+                ready = True
+            if ready:
+                final_text = join_text(committed, interim.strip()).strip()
+                write_final_text(session_id, final_text)
+
+            with contextlib.suppress(BaseException):
+                listen_task.cancel()
             try:
                 await listen_task
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, Exception):
                 pass
-                
-    except websockets.exceptions.ConnectionClosedError as e:
-        log_metric(session_id, "preview_request_failed", reason="websocket_closed")
-        send_gui_event({"event": "preview_status", "session_id": session_id, "status": "error", "reason": "websocket_closed"})
-        return 0
-    except Exception as e:
-        log_metric(session_id, "preview_request_failed", reason="exception")
-        send_gui_event({"event": "preview_status", "session_id": session_id, "status": "error", "reason": "exception"})
-        return 0
-    
-    if fd is not None:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+    except asyncio.TimeoutError:
+        report_error("timeout")
+    except websockets.exceptions.ConnectionClosed:
+        report_error("websocket_closed")
+    except Exception:
+        report_error("exception")
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        elapsed_minutes = max((time.monotonic() - opened_at) / 60.0, 1e-9)
+        request_count = 1 if (connected and chunks_sent) else 0
+        log_metric(
+            session_id, "preview_usage",
+            sequence=sequence,
+            request_count=request_count,
+            success_count=1 if sequence else 0,
+            failure_count=1 if had_error else 0,
+            cancelled_count=0,
+            audio_seconds_total=round(sent_seconds, 3),
+            average_audio_seconds_per_request=(sent_seconds / request_count) if request_count else 0.0,
+            requests_per_minute=(request_count / elapsed_minutes) if request_count else 0.0,
+            update_count=update_count,
+            revision_count=revision_count,
+        )
     return 0
+
+
+async def gemini_transcribe_once(
+    audio_path: Path,
+    api_key: str,
+    timeout: float = 20.0,
+    model: str | None = None,
+) -> str:
+    """Transcribe a complete WAV file with Gemini Live; keep the spoken language."""
+    pcm, rate = read_wav_pcm(audio_path)
+    duration = len(pcm) / float(rate * 2)
+    ws_url = f"{GEMINI_LIVE_WS_URL}?key={api_key}"
+    finals: list[str] = []
+    interim = ""
+    max_offset = 0.0
+    saw_voice_activity = False
+    last_vad_type = ""
+    got_final = False
+    last_event = time.monotonic()
+
+    async with websockets.connect(
+        ws_url,
+        open_timeout=timeout,
+        close_timeout=1,
+        ping_interval=20,
+        ping_timeout=timeout,
+    ) as ws:
+        await ws.send(json.dumps(_setup_message(model)))
+
+        setup_deadline = time.monotonic() + timeout
+        while True:
+            remaining = setup_deadline - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError("setup timed out")
+            raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+            msg = json.loads(_message_text(raw))
+            if isinstance(msg, dict) and "error" in msg:
+                error = msg["error"]
+                raise RuntimeError(error.get("message", "provider error") if isinstance(error, dict) else str(error))
+            if isinstance(msg, dict) and "setupComplete" in msg:
+                break
+
+        chunk_bytes = 6400  # 200 ms of 16 kHz mono PCM
+        for offset in range(0, len(pcm), chunk_bytes):
+            await ws.send(json.dumps(_audio_message(pcm[offset:offset + chunk_bytes], rate)))
+        await ws.send(json.dumps({"realtimeInput": {"audioStreamEnd": True}}))
+
+        started_end = time.monotonic()
+        max_wait = max(6.0, min(timeout * 2.0, 4.0 + duration * 0.9))
+        deadline = started_end + max_wait
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            try:
+                raw = await asyncio.wait_for(ws.recv(), timeout=min(0.25, remaining))
+            except asyncio.TimeoutError:
+                quiet = time.monotonic() - last_event
+                if got_final and max_offset >= duration - 0.75:
+                    break
+                if got_final and last_vad_type == "ACTIVITY_END" and quiet >= 0.8:
+                    break
+                if got_final and not saw_voice_activity and quiet >= 0.4:
+                    break
+                continue
+            except websockets.exceptions.ConnectionClosed:
+                break
+            msg = json.loads(_message_text(raw))
+            if not isinstance(msg, dict):
+                continue
+            if "error" in msg:
+                error = msg["error"]
+                raise RuntimeError(error.get("message", "provider error") if isinstance(error, dict) else str(error))
+            last_event = time.monotonic()
+            voice = msg.get("voiceActivity")
+            if isinstance(voice, dict):
+                saw_voice_activity = True
+                last_vad_type = str(voice.get("type", ""))
+                max_offset = max(max_offset, _parse_audio_offset(voice.get("audioOffset")))
+            content = msg.get("serverContent")
+            if not isinstance(content, dict):
+                continue
+            tr = content.get("interimInputTranscription")
+            if isinstance(tr, dict) and isinstance(tr.get("text"), str):
+                interim = tr["text"]
+            tr = content.get("inputTranscription")
+            if isinstance(tr, dict) and isinstance(tr.get("text"), str):
+                text = tr["text"].strip()
+                if text:
+                    finals.append(text)
+                interim = ""
+                got_final = True
+
+    parts = [part for part in finals if part]
+    if not parts and interim.strip():
+        parts = [interim.strip()]
+    return " ".join(parts).strip()
 
 
 def run_worker(audio_path: Path, session_id: str) -> int:
     global STOP_REQUESTED
     signal.signal(signal.SIGTERM, _signal_stop)
     signal.signal(signal.SIGINT, _signal_stop)
-    
+
     try:
         cfg = load_config()
     except (ValueError, OverflowError):
         log_metric(session_id, "preview_request_failed", reason="configuration_invalid")
-        send_gui_event({"event": "preview_status", "session_id": session_id, "status": "error", "reason": "configuration_invalid"})
+        send_gui_event({
+            "event": "preview_status", "session_id": session_id,
+            "status": "error", "reason": "configuration_invalid",
+        })
         return 0
 
-    api_key = os.environ.get("GEMINI_API_KEY", "")
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         log_metric(session_id, "preview_request_failed", reason="missing_api_key")
-        send_gui_event({"event": "preview_status", "session_id": session_id, "status": "error", "reason": "missing_api_key"})
+        send_gui_event({
+            "event": "preview_status", "session_id": session_id,
+            "status": "error", "reason": "missing_api_key",
+        })
         return 0
 
     return asyncio.run(gemini_live_worker(audio_path, session_id, api_key, cfg))
+
+
+def run_transcribe(audio_path: Path, timeout: float = 20.0) -> int:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        print("missing Gemini API key — set GEMINI_API_KEY (run: qiro setup-gemini)", file=sys.stderr)
+        return 1
+    try:
+        text = asyncio.run(gemini_transcribe_once(audio_path, api_key, timeout=timeout))
+    except (ValueError, OSError) as error:
+        print(f"invalid audio: {error}", file=sys.stderr)
+        return 1
+    except Exception as error:
+        print(f"Gemini Live transcription failed: {error}", file=sys.stderr)
+        return 1
+    sys.stdout.write(text)
+    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--session", default="")
+    parser.add_argument("--transcribe", type=Path)
+    parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--metric", action="store_true")
     parser.add_argument("--event", default="")
     parser.add_argument("--field", action="append", default=[])
@@ -509,6 +825,8 @@ def main() -> int:
                     continue
         log_metric(args.session, args.event, **fields)
         return 0
+    if args.transcribe:
+        return run_transcribe(args.transcribe, timeout=args.timeout)
     if not args.audio or not args.session:
         parser.error("--audio and --session are required")
     return run_worker(args.audio, args.session)
