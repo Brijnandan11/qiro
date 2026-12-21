@@ -21,6 +21,7 @@ import io
 import json
 import math
 import os
+import re
 import signal
 import socket
 import struct
@@ -247,6 +248,128 @@ def join_text(first: str, second: str) -> str:
     if second[0] in ",.!?;:，。！？；：、":
         return first + second
     return first + " " + second
+
+
+_DEV_VOWELS = {
+    "\u0904": "a", "\u0905": "a", "\u0906": "aa", "\u0907": "i",
+    "\u0908": "ee", "\u0909": "u", "\u090a": "oo", "\u090b": "ri",
+    "\u0960": "ree", "\u090c": "li", "\u0961": "lee", "\u090d": "e",
+    "\u090e": "e", "\u090f": "e", "\u0910": "ai", "\u0911": "o",
+    "\u0912": "o", "\u0913": "o", "\u0914": "au",
+}
+_DEV_CONSONANTS = {
+    "\u0915": "k", "\u0916": "kh", "\u0917": "g", "\u0918": "gh", "\u0919": "ng",
+    "\u091a": "ch", "\u091b": "chh", "\u091c": "j", "\u091d": "jh", "\u091e": "ny",
+    "\u091f": "t", "\u0920": "th", "\u0921": "d", "\u0922": "dh", "\u0923": "n",
+    "\u0924": "t", "\u0925": "th", "\u0926": "d", "\u0927": "dh", "\u0928": "n",
+    "\u092a": "p", "\u092b": "ph", "\u092c": "b", "\u092d": "bh", "\u092e": "m",
+    "\u092f": "y", "\u0930": "r", "\u0932": "l", "\u0935": "v",
+    "\u0936": "sh", "\u0937": "sh", "\u0938": "s", "\u0939": "h",
+    "\u0933": "l",
+    "\u0958": "q", "\u0959": "kh", "\u095a": "gh", "\u095b": "z",
+    "\u095c": "d", "\u095d": "dh", "\u095e": "f", "\u095f": "y",
+}
+_DEV_NUKTA_BASE = {
+    "\u0915": "q", "\u0916": "kh", "\u0917": "gh", "\u091c": "z",
+    "\u0921": "d", "\u0922": "dh", "\u092b": "f", "\u092f": "y",
+    "\u0933": "l", "\u0930": "r",
+}
+_DEV_MATRAS = {
+    "\u093e": "a", "\u093f": "i", "\u0940": "i", "\u0941": "u",
+    "\u0942": "u", "\u0943": "ri", "\u0944": "ri", "\u0945": "e",
+    "\u0946": "e", "\u0947": "e", "\u0948": "ai", "\u0949": "o",
+    "\u094a": "o", "\u094b": "o", "\u094c": "au",
+}
+_DEV_SIGNS = {"\u0900": "n", "\u0901": "n", "\u0902": "n", "\u0903": "h"}
+_DEV_DIGITS = {chr(0x0966 + d): str(d) for d in range(10)}
+_DEV_VIRAMA = "\u094d"
+_DEV_NUKTA = "\u093c"
+_DEV_IGNORED = {"\u200c", "\u200d", "\u093c", "\u0951", "\u0952", "\u0953", "\u0954", "\u093a", "\u093b"}
+_DEV_BOUNDARY = set(" \t\n\r.,!?;:\"'()[]{}<>/\\|-\u2013\u2014\u0964\u0965")
+
+
+def devanagari_to_hinglish(text: str) -> str:
+    """Transliterate Devanagari (Hindi) speech to Roman Hinglish.
+
+    Other scripts, punctuation and whitespace stay unchanged. A word-final
+    inherent 'a' is dropped, so '\u0915\u0932' becomes 'kal' and
+    '\u0928\u093e\u092e' becomes 'nam'.
+    """
+    if not any("\u0900" <= ch <= "\u097f" for ch in text):
+        return text
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("\u200c", "\u200d"):
+            i += 1
+            continue
+        if ch in _DEV_VOWELS:
+            out.append(_DEV_VOWELS[ch])
+            i += 1
+            continue
+        if ch in _DEV_CONSONANTS:
+            base = _DEV_CONSONANTS[ch]
+            i += 1
+            if i < n and text[i] == _DEV_NUKTA and ch in _DEV_NUKTA_BASE:
+                base = _DEV_NUKTA_BASE[ch]
+                i += 1
+            while i < n and text[i] in ("\u200c", "\u200d"):
+                i += 1
+            if i < n and text[i] == _DEV_VIRAMA:
+                out.append(base)
+                i += 1
+                continue
+            if i < n and text[i] in _DEV_MATRAS:
+                out.append(base + _DEV_MATRAS[text[i]])
+                i += 1
+                continue
+            # Keep the inherent 'a' before a nasal or visarga, but drop it at
+            # the end of a word ('\u0915\u0932' -> 'kal').
+            if i >= n or text[i] in _DEV_BOUNDARY:
+                out.append(base)
+            else:
+                out.append(base + "a")
+            continue
+        if ch in _DEV_MATRAS:
+            out.append(_DEV_MATRAS[ch])
+            i += 1
+            continue
+        if ch == _DEV_VIRAMA or ch in _DEV_IGNORED:
+            i += 1
+            continue
+        if ch in _DEV_SIGNS:
+            out.append(_DEV_SIGNS[ch])
+            i += 1
+            continue
+        if ch in _DEV_DIGITS:
+            out.append(_DEV_DIGITS[ch])
+            i += 1
+            continue
+        if ch in ("\u0964", "\u0965"):
+            out.append(".")
+            i += 1
+            continue
+        if ch == "\u0950":
+            out.append("om")
+            i += 1
+            continue
+        if ch == "\u093d":
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    result = "".join(out)
+    # Common Hindi words have a fixed Hinglish spelling that differs from the
+    # literal letter-by-letter form. Keep them consistent with the cleanup
+    # filler list and normal Hinglish typing.
+    words = {"matalab": "matlab", "yani": "yaani", "kuchh": "kuch"}
+    return re.sub(
+        r"\b(" + "|".join(words) + r")\b",
+        lambda match: words[match.group(1)],
+        result,
+    )
 
 
 def _signal_stop(_signum: int, _frame: Any) -> None:
@@ -802,6 +925,7 @@ def main() -> int:
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--session", default="")
     parser.add_argument("--transcribe", type=Path)
+    parser.add_argument("--to-hinglish", action="store_true")
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--metric", action="store_true")
     parser.add_argument("--event", default="")
@@ -824,6 +948,10 @@ def main() -> int:
                 except ValueError:
                     continue
         log_metric(args.session, args.event, **fields)
+        return 0
+    if args.to_hinglish:
+        data = sys.stdin.buffer.read().decode("utf-8", "replace")
+        sys.stdout.buffer.write(devanagari_to_hinglish(data).encode("utf-8"))
         return 0
     if args.transcribe:
         return run_transcribe(args.transcribe, timeout=args.timeout)

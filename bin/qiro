@@ -959,6 +959,15 @@ clean_text() {
   trace_log "clean_text" "end" "out_len=${#out}"
 }
 
+# Hindi is spoken in Devanagari script, but the requested output is Hinglish
+# (Hindi in Roman script). Hinglish is plain ASCII, so it types into any
+# window and never depends on Unicode clipboard tricks.
+to_hinglish() {
+  local t="$1"
+  [[ "$t" == *$'\xe0\xa4'* || "$t" == *$'\xe0\xa5'* ]] || { printf '%s' "$t"; return 0; }
+  printf '%s' "$t" | python3 "$ROOT/bin/qiro_preview.py" --to-hinglish 2>/dev/null || printf '%s' "$t"
+}
+
 # -------------------------------------------------------------- pipeline -----
 
 transcribe_and_insert() {
@@ -1000,6 +1009,7 @@ transcribe_and_insert() {
     final_stage_metric transcription "$t_transcribe" "$([[ "$trc" == 0 ]] && echo ok || echo failed)"
   fi
   preview_metric final_transcription_completed_at
+  raw="$(to_hinglish "$raw")"
 
   # Keep the audio until cleanup has finished, then remove the take.
   local -a doomed=("$wav")
@@ -1059,6 +1069,8 @@ transcribe_and_insert() {
   final_stage_metric local_correction "$(( ($(now_us) - t0) / 1000 ))"
   text="${text#"${text%%[![:space:]]*}"}"
   text="${text%"${text##*[![:space:]]}"}"
+  # Cleanup can return Devanagari again; always insert Hinglish.
+  text="$(to_hinglish "$text")"
 
   # One date spawn instead of two: the log name is the timestamp's month.
   local stamp; stamp="$(date -Is)"

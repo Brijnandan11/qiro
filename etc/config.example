@@ -10,7 +10,8 @@ GEMINI_API_KEY=""
 # --- optional: text cleanup ------------------------------------------------
 # Free key from https://console.groq.com/keys (no card required).
 # Cleanup removes fillers and fixes grammar, keeps the spoken language, and
-# never translates. Without this key, cleanup is skipped.
+# never translates. Hindi speech is converted to Roman Hinglish before
+# insertion. Without this key, cleanup is skipped.
 GROQ_API_KEY=""
 
 # --- optional -------------------------------------------------------------

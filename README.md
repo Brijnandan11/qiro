@@ -1,6 +1,6 @@
 # qiro
 
-Push-to-talk dictation for Linux/Wayland. Speak in any language, and get clean text in that same language typed into whatever window has focus. Transcription and live preview use the Gemini Live API (`models/gemini-3.5-transcribe-live`); optional cleanup uses Groq. Audio is never spoken back, and nothing is translated to English.
+Push-to-talk dictation for Linux/Wayland. Speak in any language, and get clean text typed into whatever window has focus. Hindi speech is converted to Hinglish (Hindi in Roman script), so it can be typed into any window. Other languages keep their own script. Transcription and live preview use the Gemini Live API (`models/gemini-3.5-transcribe-live`); optional cleanup uses Groq. Audio is never spoken back, and nothing is translated to English.
 
 ## Quick install (one command)
 
@@ -112,7 +112,9 @@ errors, and empty successful responses. Permanent client errors stop retrying
 immediately.
 
 Speech is transcribed in the language that was spoken with Gemini Live
-(`models/gemini-3.5-transcribe-live`). Translation is removed. Clean
+(`models/gemini-3.5-transcribe-live`). Translation is removed. Any Devanagari
+Hindi text is transliterated to Roman Hinglish before cleanup and insertion,
+so Hindi speech always appears as Hinglish in the focused window. Clean
 transcripts skip the cleanup request; detected fillers, stutters, hesitations,
 repeated phrases, and spoken corrections use a second pass that fixes grammar
 and punctuation while preserving unique details in the same language and

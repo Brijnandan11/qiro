@@ -411,9 +411,9 @@ check "failed Unicode injection reports failure" 1 "$uni_fail_rc" 0
 unset STUB_TYPE_FAIL
 
 # ===========================================================================
-section "pipeline — every language reaches output unchanged"
-for pair in "English|Hello, this is a test." "Hindi|नमस्ते, आज आप कैसे हैं?" "Hinglish|mujhe kal meeting mein jaana hai" "Spanish|Hola, ¿cómo estás hoy?" "German|Guten Tag, wie geht es dir heute?" "French|Bonjour, comment allez-vous aujourd'hui ?" "Japanese|こんにちは、今日は元気ですか。" "Arabic|مرحبا كيف حالك اليوم؟"; do
-  name="${pair%%|*}"; text="${pair#*|}"
+section "pipeline — Hindi becomes Hinglish, other languages are unchanged"
+for pair in "English|Hello, this is a test.|Hello, this is a test." "Hindi|नमस्ते, आज आप कैसे हैं?|namaste, aaj aap kaise hain?" "Hinglish|mujhe kal meeting mein jaana hai|mujhe kal meeting mein jaana hai" "Spanish|Hola, ¿cómo estás hoy?|Hola, ¿cómo estás hoy?" "German|Guten Tag, wie geht es dir heute?|Guten Tag, wie geht es dir heute?" "French|Bonjour, comment allez-vous aujourd'hui ?|Bonjour, comment allez-vous aujourd'hui ?" "Japanese|こんにちは、今日は元気ですか。|こんにちは、今日は元気ですか。" "Arabic|مرحبا كيف حالك اليوم؟|مرحبا كيف حالك اليوم؟"; do
+  name="${pair%%|*}"; rest="${pair#*|}"; text="${rest%%|*}"; want="${rest#*|}"
   LANGENV="$TMP/run-lang-$name"
   LANGAPP="$TMP/app-$name"
   mkdir -p "$LANGENV" "$LANGAPP/bin"
@@ -436,10 +436,10 @@ for pair in "English|Hello, this is a test." "Hindi|नमस्ते, आज �
     printf 'RC=%s\n' "$?"
   ) >"$TMP/lang-$name.out" 2>&1
   check "$name take completes" 1 "$(grep -c 'RC=0' "$TMP/lang-$name.out")" 0
-  grep -qx "$text" "$STUB_TYPED" 2>/dev/null
-  check "$name reaches insertion unchanged" 0 "$?" 0
-  grep -q "OUT: $text" "$LANGAPP/history/$(date +%Y-%m).log" 2>/dev/null
-  check "$name saved in history unchanged" 0 "$?" 0
+  grep -qx "$want" "$STUB_TYPED" 2>/dev/null
+  check "$name reaches insertion as expected" 0 "$?" 0
+  grep -q "OUT: $want" "$LANGAPP/history/$(date +%Y-%m).log" 2>/dev/null
+  check "$name saved in history as expected" 0 "$?" 0
 done
 
 # Hinglish cleanup keeps the cleaned Hinglish and removes fillers.
@@ -597,8 +597,8 @@ mkdir -p "$PIPENV3"
   printf 'RC=%s\n' "$?"
 ) >"$TMP/pipeline3.out" 2>&1
 check "Hindi take completes when cleanup fails" 1 "$(grep -c 'RC=0' "$TMP/pipeline3.out")" 0
-grep -qx 'नमस्ते दुनिया' "$STUB_TYPED" 2>/dev/null
-check "Hindi transcript is typed unchanged (no translation)" 0 "$?" 0
+grep -qx 'namaste duniya' "$STUB_TYPED" 2>/dev/null
+check "Hindi transcript is converted to Hinglish before insertion" 0 "$?" 0
 check "no translation endpoint is called" 0 "$(grep -c '/audio/translations' "$TMP/capture")" 0
 grep -q '/chat/completions' "$TMP/capture"
 check "cleanup was attempted through chat only" 0 "$?" 0

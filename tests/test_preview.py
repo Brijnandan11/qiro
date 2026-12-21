@@ -74,6 +74,19 @@ class AudioWindowTests(unittest.TestCase):
             os.close(write_fd)
 
 
+class HinglishTransliterationTests(unittest.TestCase):
+    def test_devanagari_becomes_hinglish(self):
+        self.assertEqual(preview.devanagari_to_hinglish("मुझे कल जाना है"), "mujhe kal jana hai")
+        self.assertEqual(preview.devanagari_to_hinglish("नमस्ते, आज आप कैसे हैं?"), "namaste, aaj aap kaise hain?")
+        self.assertEqual(preview.devanagari_to_hinglish("हिंदी और हिंग्लिश"), "hindi aur hinglish")
+        self.assertEqual(preview.devanagari_to_hinglish("मतलब यानी उम"), "matlab yaani um")
+
+    def test_other_scripts_and_hinglish_are_unchanged(self):
+        self.assertEqual(preview.devanagari_to_hinglish("Hola, ¿cómo estás?"), "Hola, ¿cómo estás?")
+        self.assertEqual(preview.devanagari_to_hinglish("mujhe kal jana hai"), "mujhe kal jana hai")
+        self.assertEqual(preview.devanagari_to_hinglish("Hinglish ठीक है"), "Hinglish thik hai")
+
+
 class SessionOrderingTests(unittest.TestCase):
     def test_rejects_old_session_and_out_of_order_sequence(self):
         accepted, sequence = preview.accept_preview_event("new", 2, {
