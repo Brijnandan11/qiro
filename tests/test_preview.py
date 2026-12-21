@@ -382,7 +382,7 @@ class RecordingLifecycleRaceTests(unittest.TestCase):
             py_wrapper.write_text(
                 "#!/usr/bin/env bash\n"
                 "for arg in \"$@\"; do\n"
-                f"  if [[ \"$arg\" == recording_started_at ]]; then touch {shlex.quote(str(marker))}; "
+                f"  if [[ \"$arg\" == --audio ]]; then touch {shlex.quote(str(marker))}; "
                 f"while [[ ! -e {shlex.quote(str(release))} ]]; do /bin/sleep 0.01; done; fi\n"
                 "done\n"
                 f"exec {shlex.quote(real_python)} \"$@\"\n"

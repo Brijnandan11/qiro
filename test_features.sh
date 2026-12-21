@@ -91,6 +91,10 @@ WSTUB
 chmod +x "$TMP/bin/wtype"
 cat >"$TMP/bin/wl-copy" <<'CSTUB'
 #!/usr/bin/env bash
+if [[ "${STUB_WL_COPY_OK:-0}" == "1" ]]; then
+  cat >"${STUB_CLIPBOARD_OUT:-/dev/null}"
+  exit 0
+fi
 exit 1
 CSTUB
 chmod +x "$TMP/bin/wl-copy"
@@ -184,7 +188,11 @@ t0="$EPOCHREALTIME"; needs_cleanup "so i think we should go"; rc=$?; check "bare
 t0="$EPOCHREALTIME"; needs_cleanup "Basically it works fine"; rc=$?; check "filler: basically" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "okay so the plan is simple"; rc=$?; check "filler: okay so" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup ""; rc=$?; check "empty transcript is not sent to cleanup" 1 "$rc" "$(ms_since "$t0")"
-t0="$EPOCHREALTIME"; needs_cleanup "mujhe kal meeting mein jaana hai"; rc=$?; check "Hinglish-like input is conservatively cleaned" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "mujhe kal meeting mein jaana hai"; rc=$?; check "clean Hinglish skips cleanup for speed" 1 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "mujhe kal meeting mein jaana hai matlab parso"; rc=$?; check "Hinglish filler triggers cleanup" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "mujhe kal jaana hai nahi nahi parso"; rc=$?; check "Hinglish self-correction triggers cleanup" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "उम मुझे कुछ काम नहीं आता"; rc=$?; check "Hindi filler triggers cleanup" 0 "$rc" "$(ms_since "$t0")"
+t0="$EPOCHREALTIME"; needs_cleanup "मुझे कुछ नहीं आता नहीं नहीं मुझे सब आता है"; rc=$?; check "Hindi self-correction triggers cleanup" 0 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "Send the report to Ines tomorrow."; rc=$?; check "name with capital I still skips" 1 "$rc" "$(ms_since "$t0")"
 t0="$EPOCHREALTIME"; needs_cleanup "Let me send it to you now."; rc=$?; check "'let me' is not a filler" 1 "$rc" "$(ms_since "$t0")"
 
@@ -209,6 +217,7 @@ out="$(clean_text "um hello world")"
 check "parses model output" "Hello world." "$out" 0
 grep -q "$API_BASE/chat/completions" "$STUB_CAPTURE"; check "posts to chat/completions" 0 "$?" 0
 grep -q 'Never translate' "$STUB_CAPTURE"; check "cleanup prompt keeps spoken language" 0 "$?" 0
+grep -q 'Roman Hinglish as Roman Hinglish' "$STUB_CAPTURE"; check "cleanup prompt protects Hinglish/Hindi" 0 "$?" 0
 grep -q '"reasoning_effort": *"low"' "$STUB_CAPTURE"; check "default cleanup reasoning effort is low" 0 "$?" 0
 CLEANUP_REASONING="medium"
 : >"$STUB_CAPTURE"
@@ -264,6 +273,16 @@ check "an invented answer to a command is rejected" "reverse the string" "$out" 
 export STUB_CHAT_TEXT="Hello world."
 out="$(clean_text "नमस्ते दुनिया")"
 check "English translation of Hindi is rejected" "नमस्ते दुनिया" "$out" 0
+export STUB_CHAT_TEXT="I have to go to a meeting tomorrow."
+out="$(clean_text "mujhe kal meeting mein jaana hai")"
+check "English translation of Hinglish is rejected" "mujhe kal meeting mein jaana hai" "$out" 0
+export STUB_CHAT_TEXT="Hello world."
+for pair in "Spanish|Hola, ¿cómo estás hoy? Todo bien." "German|Guten Tag, wie geht es dir heute?" "French|Bonjour, comment allez-vous aujourd'hui ?" "Japanese|こんにちは、今日は元気ですか。" "Arabic|مرحبا كيف حالك اليوم؟"; do
+  name="${pair%%|*}"; text="${pair#*|}"
+  export STUB_CHAT_TEXT="Hello world."
+  out="$(clean_text "$text")"
+  check "$name translation is rejected" "$text" "$out" 0
+done
 export STUB_CHAT_TEXT="Hello world."
 
 # ===========================================================================
@@ -365,6 +384,91 @@ export STUB_TYPE_FAIL=1
 if type_text "synthetic insertion failure" >/dev/null 2>&1; then type_rc=0; else type_rc=$?; fi
 check "failed Wayland injection is not reported as success" 1 "$type_rc" 0
 unset STUB_TYPE_FAIL
+
+# ===========================================================================
+section "type_text() — Unicode (Hindi/Hinglish) never drops text"
+export STUB_WL_COPY_OK=1 STUB_CLIPBOARD_OUT="$TMP/clipboard-out" STUB_COPY="$TMP/clipboard-out"
+: >"$STUB_CLIPBOARD_OUT"; : >"$STUB_YDOTOOL_CAPTURE"; : >"$STUB_TYPED"
+if type_text "नमस्ते, मेरा नाम बृजनंदन है।" >/dev/null 2>&1; then uni_rc=0; else uni_rc=$?; fi
+check "Devanagari uses clipboard paste" 0 "$uni_rc" 0
+grep -qx 'नमस्ते, मेरा नाम बृजनंदन है।' "$STUB_CLIPBOARD_OUT"
+check "Unicode text reaches the clipboard exactly" 0 "$?" 0
+grep -q '^key$' "$STUB_YDOTOOL_CAPTURE" && grep -q '^29:1$' "$STUB_YDOTOOL_CAPTURE"
+check "Ctrl+V paste is sent through ydotool" 0 "$?" 0
+grep -q '^type$' "$STUB_YDOTOOL_CAPTURE"
+check "ydotool type is not used for Devanagari" 1 "$?" 0
+[ ! -s "$STUB_TYPED" ]
+check "wtype is not used when clipboard paste succeeds" 0 "$?" 0
+unset STUB_WL_COPY_OK
+: >"$STUB_TYPED"
+if type_text "Hinglish cleanup ठीक है" >/dev/null 2>&1; then uni2_rc=0; else uni2_rc=$?; fi
+check "mixed Hinglish/Hindi falls back to wtype" 0 "$uni2_rc" 0
+grep -qx 'Hinglish cleanup ठीक है' "$STUB_TYPED"
+check "mixed Hinglish/Hindi text is passed exactly" 0 "$?" 0
+export STUB_TYPE_FAIL=1
+if type_text "नमस्ते" >/dev/null 2>&1; then uni_fail_rc=0; else uni_fail_rc=$?; fi
+check "failed Unicode injection reports failure" 1 "$uni_fail_rc" 0
+unset STUB_TYPE_FAIL
+
+# ===========================================================================
+section "pipeline — every language reaches output unchanged"
+for pair in "English|Hello, this is a test." "Hindi|नमस्ते, आज आप कैसे हैं?" "Hinglish|mujhe kal meeting mein jaana hai" "Spanish|Hola, ¿cómo estás hoy?" "German|Guten Tag, wie geht es dir heute?" "French|Bonjour, comment allez-vous aujourd'hui ?" "Japanese|こんにちは、今日は元気ですか。" "Arabic|مرحبا كيف حالك اليوم؟"; do
+  name="${pair%%|*}"; text="${pair#*|}"
+  LANGENV="$TMP/run-lang-$name"
+  LANGAPP="$TMP/app-$name"
+  mkdir -p "$LANGENV" "$LANGAPP/bin"
+  cp ./bin/qiro "$LANGAPP/bin/qiro"
+  cp ./bin/qiro_preview.py "$LANGAPP/bin/qiro_preview.py"
+  chmod +x "$LANGAPP/bin/qiro"
+  : >"$STUB_TYPED"
+  (
+    export PATH="$TMP/bin:$PATH"
+    export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+    export XDG_RUNTIME_DIR="$LANGENV"
+    export GROQ_API_KEY="gsk_test_dummy" GEMINI_API_KEY="AIza_test_dummy" QIRO_QUIET=1
+    export QIRO_LIVE_PREVIEW=0 CLEANUP_LEVEL=none
+    export STUB_TRANSCRIBE_CAPTURE="$TMP/transcribe-lang" STUB_TRANSCRIBE_TEXT="$text" STUB_TYPED="$STUB_TYPED"
+    # shellcheck disable=SC1091
+    source "$LANGAPP/bin/qiro" --version >/dev/null
+    set +u
+    printf 'RIFF....WAVE' >"$TMP/lang-$name.wav"
+    transcribe_and_insert "$TMP/lang-$name.wav" >/dev/null 2>&1
+    printf 'RC=%s\n' "$?"
+  ) >"$TMP/lang-$name.out" 2>&1
+  check "$name take completes" 1 "$(grep -c 'RC=0' "$TMP/lang-$name.out")" 0
+  grep -qx "$text" "$STUB_TYPED" 2>/dev/null
+  check "$name reaches insertion unchanged" 0 "$?" 0
+  grep -q "OUT: $text" "$LANGAPP/history/$(date +%Y-%m).log" 2>/dev/null
+  check "$name saved in history unchanged" 0 "$?" 0
+done
+
+# Hinglish cleanup keeps the cleaned Hinglish and removes fillers.
+PIPENV_HL="$TMP/run-pipeline-hinglish-clean"
+HLAPP="$TMP/app-hinglish-clean"
+mkdir -p "$PIPENV_HL" "$HLAPP/bin"
+cp ./bin/qiro "$HLAPP/bin/qiro"
+cp ./bin/qiro_preview.py "$HLAPP/bin/qiro_preview.py"
+chmod +x "$HLAPP/bin/qiro"
+: >"$TMP/capture"; : >"$STUB_TYPED"
+(
+  export PATH="$TMP/bin:$PATH"
+  export QIRO_ENV="$TMP/no-env" QIRO_CONFIG="$TMP/no-config"
+  export XDG_RUNTIME_DIR="$PIPENV_HL"
+  export GROQ_API_KEY="gsk_test_dummy" GEMINI_API_KEY="AIza_test_dummy" QIRO_QUIET=1
+  export QIRO_LIVE_PREVIEW=0 CLEANUP_LEVEL=light CLEANUP_ALWAYS=1
+  export STUB_CAPTURE="$TMP/capture" STUB_CHAT_TEXT="mujhe kal meeting mein jaana hai"
+  export STUB_TRANSCRIBE_CAPTURE="$TMP/transcribe-capture" STUB_TRANSCRIBE_TEXT="um mujhe kal meeting mein jaana hai"
+  export STUB_FAIL=0 STUB_FAIL_CHAT=0 STUB_TYPED="$STUB_TYPED"
+  # shellcheck disable=SC1091
+  source "$HLAPP/bin/qiro" --version >/dev/null
+  set +u
+  printf 'RIFF....WAVE' >"$TMP/hinglish-clean.wav"
+  transcribe_and_insert "$TMP/hinglish-clean.wav" >/dev/null 2>&1
+  printf 'RC=%s\n' "$?"
+) >"$TMP/pipeline-hinglish.out" 2>&1
+check "Hinglish cleanup take completes" 1 "$(grep -c 'RC=0' "$TMP/pipeline-hinglish.out")" 0
+grep -qx 'mujhe kal meeting mein jaana hai' "$STUB_TYPED" 2>/dev/null
+check "Hinglish cleaned text is typed" 0 "$?" 0
 
 # ===========================================================================
 section "pipeline — stubbed recorder + Gemini stub (no audio, no network)"

@@ -49,7 +49,7 @@ GEMINI_MODEL = (
     or DEFAULT_GEMINI_MODEL
 )
 CHUNK_FRAMES = 1600  # 100 ms of 16 kHz mono PCM
-POLL_SECONDS = 0.05
+POLL_SECONDS = 0.02
 FINAL_FLUSH_SECONDS = 8.0
 
 
@@ -316,7 +316,7 @@ async def _connect_live(ws_url: str, timeout: float) -> Any | None:
         return await websockets.connect(
             ws_url,
             open_timeout=timeout,
-            close_timeout=1,
+            close_timeout=0.25,
             ping_interval=20,
             ping_timeout=timeout,
         )
@@ -596,14 +596,14 @@ async def gemini_live_worker(audio_path: Path, session_id: str, api_key: str, cf
                             max_audio_offset >= sent_seconds - 0.75
                             and not vad_active
                         )
-                        if caught_up and quiet >= 0.25:
+                        if caught_up and quiet >= 0.08:
                             break
                         if (
-                            got_generation and quiet >= 0.8
+                            got_generation and quiet >= 0.45
                             and not vad_active and not interim.strip()
                         ):
                             break
-                    elif got_generation and quiet >= 0.25:
+                    elif got_generation and quiet >= 0.10:
                         break
                     await asyncio.sleep(0.02)
                 await asyncio.sleep(0)
@@ -612,11 +612,11 @@ async def gemini_live_worker(audio_path: Path, session_id: str, api_key: str, cf
             ready = False
             if max_audio_offset > 0:
                 caught_up = max_audio_offset >= sent_seconds - 0.75 and not vad_active
-                ready = (caught_up and quiet >= 0.25) or (
-                    got_generation and quiet >= 0.8
+                ready = (caught_up and quiet >= 0.08) or (
+                    got_generation and quiet >= 0.45
                     and not vad_active and not interim.strip()
                 )
-            elif got_generation and quiet >= 0.25:
+            elif got_generation and quiet >= 0.10:
                 ready = True
             if ready:
                 final_text = join_text(committed, interim.strip()).strip()
@@ -714,7 +714,7 @@ async def gemini_transcribe_once(
                 quiet = time.monotonic() - last_event
                 if got_final and max_offset >= duration - 0.75:
                     break
-                if got_final and last_vad_type == "ACTIVITY_END" and quiet >= 0.8:
+                if got_final and last_vad_type == "ACTIVITY_END" and quiet >= 2.0:
                     break
                 if got_final and not saw_voice_activity and quiet >= 0.4:
                     break
