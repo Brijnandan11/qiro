@@ -61,6 +61,8 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.visible = False
         self._poll_source = 0
         self._hide_source = 0
+        self._timer_started_at = 0.0
+        self._timer_source = 0
         self._spinner = None
         self._icon = None
         self._pressed = False
@@ -141,6 +143,7 @@ class QiroIcon(Gtk.ApplicationWindow):
         .wf-idle { color: #e6e6e6; }
         .wf-done { color: #34c759; }
         .wf-error { color: #ff9500; }
+        .wf-timer { color: #f4c95d; font: 700 14px monospace; text-shadow: 0 1px 4px rgba(0,0,0,0.9); margin-bottom: 4px; }
         """)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -174,9 +177,20 @@ class QiroIcon(Gtk.ApplicationWindow):
         secondary.connect("pressed", self._on_secondary_pressed)
         self.button.add_controller(secondary)
 
+        self.timer_label = Gtk.Label(label="0.0 s")
+        self.timer_label.add_css_class("wf-timer")
+        self.timer_label.set_visible(False)
+        self.timer_label.set_halign(Gtk.Align.CENTER)
+
+        self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.root.set_halign(Gtk.Align.CENTER)
+        self.root.set_valign(Gtk.Align.CENTER)
+        self.root.append(self.timer_label)
+        self.root.append(self.button)
+
         self._set_icon("idle")
         self.win = self
-        self.win.set_child(self.button)
+        self.win.set_child(self.root)
         self.win.connect("close-request", self._on_close)
 
     def _build_preview_panel(self, app: Gtk.Application) -> None:
@@ -335,6 +349,9 @@ class QiroIcon(Gtk.ApplicationWindow):
                 self._icon = icon
                 self._spinner = None
                 if state == "idle":
+                    self.timer_label.set_visible(False)
+                    self.timer_label.set_text("0.0 s")
+                    self._timer_started_at = 0.0
                     self.state = state
                     try:
                         STATE_FILE.write_text(state)
@@ -362,6 +379,46 @@ class QiroIcon(Gtk.ApplicationWindow):
             self.button.set_sensitive(state not in ("working",))
         except Exception:
             pass
+
+    # ------------------------------------------------- live stopwatch -------
+
+    @staticmethod
+    def _fmt_timer(seconds: float) -> str:
+        total = int(seconds * 10)
+        ms = total % 10
+        sec = total // 10
+        mins, secs = divmod(sec, 60)
+        if mins:
+            return f"{mins}:{secs:02d}.{ms}"
+        return f"{secs}.{ms} s"
+
+    def _start_timer(self) -> None:
+        """Begin counting the stop→insert stopwatch live on the widget."""
+        self._timer_started_at = time.monotonic()
+        self.timer_label.set_text("0.0 s")
+        self.timer_label.set_visible(True)
+        if not self._timer_source:
+            self._timer_source = GLib.timeout_add(100, self._tick_timer)
+
+    def _tick_timer(self) -> bool:
+        if self._timer_started_at:
+            self.timer_label.set_text(self._fmt_timer(time.monotonic() - self._timer_started_at))
+            if not self.timer_label.get_visible():
+                self.timer_label.set_visible(True)
+        return True
+
+    def _stop_timer(self, freeze: bool = False) -> None:
+        """Stop the live counter; freeze the final elapsed time if requested."""
+        if self._timer_source:
+            try:
+                GLib.source_remove(self._timer_source)
+            except Exception:
+                pass
+            self._timer_source = 0
+        if freeze and self._timer_started_at:
+            final = time.monotonic() - self._timer_started_at
+            self.timer_label.set_text(f"{self._fmt_timer(final)}  ·  done")
+        self._timer_started_at = 0.0
 
     def _on_primary_pressed(self, gesture, n_press, x, y) -> None:
         if self.state == "working":
@@ -717,6 +774,7 @@ class QiroIcon(Gtk.ApplicationWindow):
 
     def _hide(self) -> None:
         self._stop_drag()
+        self._stop_timer()
         self._clear_preview()
         self.preview_stopping = True
         if self._start_process is not None:
@@ -800,6 +858,9 @@ class QiroIcon(Gtk.ApplicationWindow):
         return False
 
     def _stop_recording(self) -> None:
+        # Start the live stopwatch the moment the user presses Stop: it counts
+        # until the text is actually inserted (stop→insert latency).
+        self._start_timer()
         self._set_icon("working")
         # Transcription can take over a minute. Keep it off GTK's main loop so
         # click handling, socket commands and status polling continue working.
@@ -831,8 +892,10 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._stop_process = None
         self._poll_source = 0
         if rc != 0:
+            self._stop_timer()
             self._show_error(self._last_error_text() or "No text was inserted")
         elif self.visible:
+            self._stop_timer(freeze=True)
             self._set_icon("done")
             self._schedule_hide(1300)
         return False
