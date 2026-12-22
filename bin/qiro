@@ -1171,6 +1171,15 @@ transcribe_and_insert() {
       say "timing: finalize ${QIRO_T_FINALIZE_MS:-?}ms · transcribe ${t_transcribe}ms · cleanup ${t_cleanup}ms · insert ${t_insert}ms · total ${total}ms"
   fi
 
+  # Opt-in stopwatch: total time from the transcription pipeline start
+  # (effectively right after Stop) until the text is inserted. Visible both
+  # in a terminal and as a desktop notification, so it works from a hotkey.
+  if [[ "${QIRO_TIMER:-0}" == "1" ]]; then
+    local timer_total=$(( ($(now_us) - pipeline_t0) / 1000 ))
+    notify "qiro timer" "${timer_total} ms: record stop → text inserted" "timer" &
+    printf 'qiro timer: %s ms (record stop → text inserted)\n' "$timer_total" >&2
+  fi
+
   trace_log "pipeline" "done" "success=true"
   say "→ $text"
 }
