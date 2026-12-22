@@ -149,42 +149,91 @@ if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 5. PROMPT FOR GROQ API KEY
+# 5. PROMPT FOR GEMINI API KEY (required), then optional Groq key
 # ═══════════════════════════════════════════════════════════════════════════
-step "Configuring Groq API key..."
+step "Configuring Gemini API key..."
 
 mkdir -p "$CONFIG_DIR"
 
-config_has_groq_key() {
-    local value
+# Read one KEY from the config file, without the surrounding quotes.
+config_value() {
+    local key="$1" value
     [[ -f "$CONFIG_FILE" ]] || return 1
-    value="$(sed -n 's/^GROQ_API_KEY=//p' "$CONFIG_FILE" | tail -n 1)"
+    value="$(sed -n "s/^${key}=//p" "$CONFIG_FILE" | tail -n 1)"
     value="${value#\"}"; value="${value%\"}"
     value="${value#\'}"; value="${value%\'}"
-    [[ "$value" == gsk_* || "$value" == sk-* ]]
+    printf '%s' "$value"
 }
 
-if [[ -n "${GROQ_API_KEY:-}" ]] || config_has_groq_key; then
-    ok "API key already configured"
+config_has_key() {
+    local value
+    value="$(config_value "$1")" || return 1
+    [[ -n "$value" ]]
+}
+
+# Save one KEY=VALUE line and keep every other line in the file.
+save_config_line() {
+    local key="$1" value="$2" tmp line found=0
+    tmp="$(mktemp "${CONFIG_FILE}.XXXXXX")"
+    : >"$tmp"
+    if [[ -f "$CONFIG_FILE" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            if [[ "$line" == "$key="* ]]; then
+                printf '%s="%s"\n' "$key" "$value" >>"$tmp"
+                found=1
+            else
+                printf '%s\n' "$line" >>"$tmp"
+            fi
+        done <"$CONFIG_FILE"
+    fi
+    (( found )) || printf '%s="%s"\n' "$key" "$value" >>"$tmp"
+    mv -f "$tmp" "$CONFIG_FILE"
+}
+
+if [[ -n "${GEMINI_API_KEY:-}" ]] || config_has_key GEMINI_API_KEY; then
+    ok "Gemini API key already configured"
 else
     echo ""
-    echo "Get your free API key at: https://console.groq.com/keys"
-    echo "No credit card required. Groq keys start with 'gsk_'"
+    echo "Get your free Gemini API key at: https://aistudio.google.com/apikey"
+    echo "Gemini keys start with 'AIza'. Transcription needs this key."
     echo ""
-    read -rp "Enter Groq API key: " -s GROQ_KEY
+    read -rp "Enter Gemini API key: " -s GEMINI_KEY
     echo ""
-    
-    if [[ -z "$GROQ_KEY" ]]; then
+
+    if [[ -z "$GEMINI_KEY" ]]; then
         warn "No key entered. You can run 'qiro setup' later to add it."
-    elif [[ "$GROQ_KEY" != gsk_* && "$GROQ_KEY" != sk-* ]]; then
-        warn "Groq keys usually start with 'gsk_'; saving the value for verification..."
-        printf 'GROQ_API_KEY=%s\n' "$GROQ_KEY" > "$CONFIG_FILE"
-        chmod 600 "$CONFIG_FILE"
-        ok "API key saved (verify with: qiro setup)"
     else
-        printf 'GROQ_API_KEY=%s\n' "$GROQ_KEY" > "$CONFIG_FILE"
+        if [[ "$GEMINI_KEY" != AIza* ]]; then
+            warn "Gemini keys usually start with 'AIza'; saving the value for verification..."
+        fi
+        save_config_line GEMINI_API_KEY "$GEMINI_KEY"
         chmod 600 "$CONFIG_FILE"
-        ok "API key saved securely"
+        ok "Gemini API key saved securely"
+    fi
+fi
+
+step "Configuring optional Groq cleanup key..."
+
+if [[ -n "${GROQ_API_KEY:-}" ]] || config_has_key GROQ_API_KEY; then
+    ok "Groq cleanup key already configured"
+else
+    echo ""
+    echo "Optional: a free Groq key lets qiro clean filler words and fix grammar."
+    echo "Get one at: https://console.groq.com/keys (no card required)"
+    echo "Press Enter to skip. Cleanup is skipped without a key."
+    echo ""
+    read -rp "Enter Groq API key (or Enter to skip): " -s GROQ_KEY
+    echo ""
+
+    if [[ -z "$GROQ_KEY" ]]; then
+        ok "Skipped Groq cleanup key"
+    else
+        if [[ "$GROQ_KEY" != gsk_* && "$GROQ_KEY" != sk-* ]]; then
+            warn "Groq keys usually start with 'gsk_'; saving the value for verification..."
+        fi
+        save_config_line GROQ_API_KEY "$GROQ_KEY"
+        chmod 600 "$CONFIG_FILE"
+        ok "Groq API key saved securely"
     fi
 fi
 
@@ -365,7 +414,7 @@ cat > "$HOME/.local/share/applications/qiro.desktop" <<'EOF'
 Version=1.0
 Type=Application
 Name=qiro Dictation
-Comment=Push-to-talk dictation (Groq Whisper)
+Comment=Push-to-talk dictation (Gemini Live)
 Exec=~/.local/bin/qiro-gui toggle
 Icon=audio-input-microphone
 Terminal=false
@@ -384,11 +433,11 @@ for bin in qiro qiro-gui qiro-update; do
 done
 
 [[ -f "$CONFIG_FILE" && -s "$CONFIG_FILE" ]] && { ok "Config"; ((checks++)); } || warn "Config missing/empty"
-if [[ -n "${GROQ_API_KEY:-}" ]] || config_has_groq_key; then
-    ok "API key configured"
+if [[ -n "${GEMINI_API_KEY:-}" ]] || config_has_key GEMINI_API_KEY; then
+    ok "Gemini API key configured"
     ((checks++))
 else
-    warn "API key not set — run: qiro setup"
+    warn "Gemini API key not set — run: qiro setup"
 fi
 
 for dep in pw-record curl jq python3; do

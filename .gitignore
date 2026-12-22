@@ -21,6 +21,10 @@ history/
 clips/
 re/bundles/
 
+# --- AppImage build output ------------------------------------------------
+dist/
+build/
+
 # --- editor / OS noise -----------------------------------------------------
 *.swp
 *~

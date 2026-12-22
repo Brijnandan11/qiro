@@ -23,11 +23,18 @@ command -v python3 >/dev/null 2>&1 || die "python3 is not installed"
 if [[ "${QIRO_NO_AUTO_UPDATE:-0}" != "1" && -x "$HERE/qiro-update" ]] && \
    command -v flock >/dev/null 2>&1; then
     RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/qiro"
-    mkdir -p "$RUNTIME"
-    (
-        flock -n 9 || exit 0
-        "$HERE/qiro-update" >/dev/null 2>&1 || true
-    ) 9>"$RUNTIME/launcher-update.lock" </dev/null >/dev/null 2>&1 &
+    STAMP="$RUNTIME/launcher-update.stamp"
+    NOW="${EPOCHSECONDS:-$(date +%s)}"
+    LAST=0
+    [[ -r "$STAMP" ]] && LAST="$(<"$STAMP")"
+    if (( NOW - LAST >= 3600 )); then
+        mkdir -p "$RUNTIME"
+        printf '%s' "$NOW" >"$STAMP" 2>/dev/null || true
+        (
+            flock -n 9 || exit 0
+            "$HERE/qiro-update" >/dev/null 2>&1 || true
+        ) 9>"$RUNTIME/launcher-update.lock" </dev/null >/dev/null 2>&1 &
+    fi
 fi
 
 # A warm widget handles shortcuts through a tiny local socket. Forward here
@@ -35,7 +42,7 @@ fi
 # immediately. If the socket is stale, the GUI entry point repairs it below.
 RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/qiro"
 if [[ -S "$RUNTIME/gui.sock" ]]; then
-    if python3 - "$RUNTIME/gui.sock" "${1:-toggle}" <<'PY'
+    if python3 -S - "$RUNTIME/gui.sock" "${1:-toggle}" <<'PY'
 import socket, sys
 try:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:

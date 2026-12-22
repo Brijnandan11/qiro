@@ -166,6 +166,8 @@ grep -q 'audioStreamEnd' bin/qiro_preview.py
 check "live worker ends the audio stream on stop" 0 "$?" 0
 grep -q 'preview-final-' bin/qiro_preview.py && grep -q 'preview-final-' bin/qiro
 check "final pipeline reuses live preview transcript" 0 "$?" 0
+grep -q '^unset LD_PRELOAD' bin/qiro && grep -q 'LD_PRELOAD' bin/qiro-gui.py
+check "gtk layer-shell preload never leaks into qiro children" 0 "$?" 0
 
 # ===========================================================================
 section "needs_cleanup() — English"
@@ -375,6 +377,8 @@ if type_text "synthetic sample" >/dev/null 2>&1; then yd_rc=0; else yd_rc=$?; fi
 check "ydotool insertion succeeds with feature support" 0 "$yd_rc" 0
 grep -A1 '^-H$' "$STUB_YDOTOOL_CAPTURE" | grep -qx '1'
 check "ydotool key hold is reduced to one millisecond" 0 "$?" 0
+grep -A1 '^-d$' "$STUB_YDOTOOL_CAPTURE" | grep -qx '0'
+check "ydotool inter-key delay is zero" 0 "$?" 0
 export QIRO_YDOTOOL_KEY_HOLD_MS=20
 type_text "synthetic sample" >/dev/null 2>&1
 grep -A1 '^-H$' "$STUB_YDOTOOL_CAPTURE" | grep -qx '20'

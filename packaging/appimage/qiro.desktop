@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=qiro Dictation
+Comment=Push-to-talk dictation with Gemini Live
+Exec=qiro-gui show
+Icon=qiro
+Terminal=false
+Categories=Utility;AudioVideo;
+Keywords=dictation;speech;transcription;voice;
+StartupNotify=false
+StartupWMClass=qiro

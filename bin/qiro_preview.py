@@ -13,8 +13,6 @@ translated, and only TEXT responses are requested (no speech output).
 """
 from __future__ import annotations
 
-import argparse
-import asyncio
 import base64
 import contextlib
 import io
@@ -32,8 +30,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import websockets
-
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "qiro"
 METRICS = RUNTIME / "preview-metrics.jsonl"
 GUI_SOCKET = RUNTIME / "gui.sock"
@@ -50,8 +46,8 @@ GEMINI_MODEL = (
     or DEFAULT_GEMINI_MODEL
 )
 CHUNK_FRAMES = 1600  # 100 ms of 16 kHz mono PCM
-POLL_SECONDS = 0.02
-FINAL_FLUSH_SECONDS = 8.0
+POLL_SECONDS = 0.01
+FINAL_FLUSH_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -435,6 +431,9 @@ def write_final_text(session_id: str, text: str) -> None:
 
 async def _connect_live(ws_url: str, timeout: float) -> Any | None:
     """Connect while remaining responsive to STOP_REQUESTED."""
+    import asyncio
+    import websockets
+
     async def _open() -> Any:
         return await websockets.connect(
             ws_url,
@@ -469,6 +468,8 @@ async def _connect_live(ws_url: str, timeout: float) -> Any | None:
 
 async def gemini_live_worker(audio_path: Path, session_id: str, api_key: str, cfg: PreviewConfig) -> int:
     """Stream the growing recording to Gemini Live and emit preview text."""
+    import asyncio
+    import websockets
     ws_url = f"{GEMINI_LIVE_WS_URL}?key={api_key}"
     opened_at = time.monotonic()
     fd: int | None = None
@@ -529,14 +530,15 @@ async def gemini_live_worker(audio_path: Path, session_id: str, api_key: str, cf
                 session_id, "preview_request_completed_at",
                 sequence=sequence, duration_ms=(now - opened_at) * 1000,
             )
-        send_gui_event({
-            "event": "preview_update",
-            "session_id": session_id,
-            "sequence": sequence,
-            "text": text,
-            "window_seconds": round(sent_seconds, 2),
-            "interim": interim_flag,
-        })
+        if not STOP_REQUESTED:
+            send_gui_event({
+                "event": "preview_update",
+                "session_id": session_id,
+                "sequence": sequence,
+                "text": text,
+                "window_seconds": round(sent_seconds, 2),
+                "interim": interim_flag,
+            })
 
     async def listen(ws: Any) -> None:
         nonlocal committed, interim, vad_active, max_audio_offset, saw_server_event
@@ -600,8 +602,16 @@ async def gemini_live_worker(audio_path: Path, session_id: str, api_key: str, cf
             await ws.send(json.dumps(_setup_message()))
 
             deadline = time.monotonic() + cfg.timeout_seconds
+            stop_deadline = 0.0
             setup_complete = False
-            while not STOP_REQUESTED:
+            while True:
+                # A stop during setup must not discard the connection: finish
+                # setup within a short grace so the complete take can go out
+                # on this socket instead of paying for a fresh one-shot.
+                if STOP_REQUESTED:
+                    if not stop_deadline:
+                        stop_deadline = time.monotonic() + 3.0
+                    deadline = min(deadline, stop_deadline)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise asyncio.TimeoutError()
@@ -788,6 +798,9 @@ async def gemini_transcribe_once(
     model: str | None = None,
 ) -> str:
     """Transcribe a complete WAV file with Gemini Live; keep the spoken language."""
+    import asyncio
+    import websockets
+
     pcm, rate = read_wav_pcm(audio_path)
     duration = len(pcm) / float(rate * 2)
     ws_url = f"{GEMINI_LIVE_WS_URL}?key={api_key}"
@@ -802,7 +815,7 @@ async def gemini_transcribe_once(
     async with websockets.connect(
         ws_url,
         open_timeout=timeout,
-        close_timeout=1,
+        close_timeout=0.05,
         ping_interval=20,
         ping_timeout=timeout,
     ) as ws:
@@ -832,12 +845,13 @@ async def gemini_transcribe_once(
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
             try:
-                raw = await asyncio.wait_for(ws.recv(), timeout=min(0.25, remaining))
+                wait = 0.05 if got_final else 0.25
+                raw = await asyncio.wait_for(ws.recv(), timeout=min(wait, remaining))
             except asyncio.TimeoutError:
                 quiet = time.monotonic() - last_event
                 if got_final and max_offset >= duration - 0.75:
                     break
-                if got_final and last_vad_type == "ACTIVITY_END" and quiet >= 2.0:
+                if got_final and last_vad_type == "ACTIVITY_END" and quiet >= 1.2:
                     break
                 if got_final and not saw_voice_activity and quiet >= 0.4:
                     break
@@ -869,6 +883,8 @@ async def gemini_transcribe_once(
                     finals.append(text)
                 interim = ""
                 got_final = True
+            if got_final and max_offset >= duration - 0.75:
+                break
 
     parts = [part for part in finals if part]
     if not parts and interim.strip():
@@ -900,13 +916,17 @@ def run_worker(audio_path: Path, session_id: str) -> int:
         })
         return 0
 
+    import asyncio
+
     return asyncio.run(gemini_live_worker(audio_path, session_id, api_key, cfg))
 
 
 def run_transcribe(audio_path: Path, timeout: float = 20.0) -> int:
+    import asyncio
+
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
-        print("missing Gemini API key — set GEMINI_API_KEY (run: qiro setup-gemini)", file=sys.stderr)
+        print("missing Gemini API key — set GEMINI_API_KEY (run: qiro setup)", file=sys.stderr)
         return 1
     try:
         text = asyncio.run(gemini_transcribe_once(audio_path, api_key, timeout=timeout))
@@ -921,6 +941,14 @@ def run_transcribe(audio_path: Path, timeout: float = 20.0) -> int:
 
 
 def main() -> int:
+    # Transliteration runs on every Devanagari dictation; skip loading argparse,
+    # asyncio and websockets for this short stdin/stdout path.
+    if sys.argv[1:] == ["--to-hinglish"]:
+        data = sys.stdin.buffer.read().decode("utf-8", "replace")
+        sys.stdout.buffer.write(devanagari_to_hinglish(data).encode("utf-8"))
+        return 0
+    import argparse
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--session", default="")

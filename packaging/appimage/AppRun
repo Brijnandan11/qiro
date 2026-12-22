@@ -1,0 +1,147 @@
+#!/bin/bash
+# AppRun — entry point of the qiro AppImage.
+#
+# It points Python, GTK and GdkPixbuf at the libraries bundled in the image,
+# asks for the Gemini API key on the first start, and then runs the qiro
+# command that the user asked for.
+
+set -uo pipefail
+
+SELF="$(readlink -f "${0}" 2>/dev/null || printf '%s' "${0}")"
+APPDIR="${APPDIR:-$(dirname "$SELF")}"
+export APPDIR
+
+# The image is mounted read-only, so never write inside it.
+export PATH="$APPDIR/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$APPDIR/usr/lib:$APPDIR/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONHOME="$APPDIR/usr"
+export PYTHONPATH="$APPDIR/usr/lib/python3/dist-packages"
+export PYTHONNOUSERSITE=1
+export GI_TYPELIB_PATH="$APPDIR/usr/lib/x86_64-linux-gnu/girepository-1.0"
+export GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas"
+export XDG_DATA_DIRS="$APPDIR/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GDK_PIXBUF_MODULE_FILE="$APPDIR/usr/lib/gdk-pixbuf-2.0/loaders.cache"
+export QIRO_LAYER_SHELL_LIB="$APPDIR/usr/lib/libgtk4-layer-shell.so.0"
+
+# The image is mounted at a different path on every start, so the gdk-pixbuf
+# loader cache gets a copy with the real path filled in.
+if [[ -f "$APPDIR/usr/lib/gdk-pixbuf-2.0/loaders.cache" ]] && \
+   grep -q '@APPDIR@' "$APPDIR/usr/lib/gdk-pixbuf-2.0/loaders.cache" 2>/dev/null; then
+    CACHE_DIR="${XDG_RUNTIME_DIR:-/tmp}/qiro"
+    CACHE="$CACHE_DIR/gdk-pixbuf-loaders.cache"
+    if mkdir -p "$CACHE_DIR" 2>/dev/null && \
+       sed "s|@APPDIR@|$APPDIR|g" "$APPDIR/usr/lib/gdk-pixbuf-2.0/loaders.cache" >"$CACHE" 2>/dev/null; then
+        export GDK_PIXBUF_MODULE_FILE="$CACHE"
+    fi
+fi
+# A read-only image cannot update itself, and cannot hold the history files.
+export QIRO_NO_AUTO_UPDATE=1
+export QIRO_HISTORY="${QIRO_HISTORY:-${XDG_DATA_HOME:-$HOME/.local/share}/qiro/history}"
+export QIRO_ENV="${QIRO_ENV:-$APPDIR/usr/.env}"
+
+CONF="${QIRO_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/qiro/config}"
+
+die() {
+    printf 'qiro: %s\n' "$*" >&2
+    if command -v notify-send >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
+        notify-send -a qiro -i dialog-error "qiro" "$*" >/dev/null 2>&1 || true
+    fi
+    exit 1
+}
+
+# Read one KEY from the config file, without the surrounding quotes.
+config_get() {
+    local key="$1" value=""
+    [[ -f "$CONF" && -r "$CONF" ]] || return 0
+    value="$(sed -n "s/^${key}=//p" "$CONF" | tail -n 1)"
+    value="${value#\"}"; value="${value%\"}"
+    value="${value#\'}"; value="${value%\'}"
+    printf '%s' "$value"
+}
+
+# Save one KEY=VALUE line and keep every other line in the file.
+save_config_line() {
+    local key="$1" value="$2" tmp line found=0
+    mkdir -p "$(dirname "$CONF")" || return 1
+    tmp="$(mktemp "${CONF}.XXXXXX")" || return 1
+    : >"$tmp"
+    if [[ -f "$CONF" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            if [[ "$line" == "$key="* ]]; then
+                printf '%s="%s"\n' "$key" "$value" >>"$tmp"
+                found=1
+            else
+                printf '%s\n' "$line" >>"$tmp"
+            fi
+        done <"$CONF"
+    fi
+    (( found )) || printf '%s="%s"\n' "$key" "$value" >>"$tmp"
+    mv -f "$tmp" "$CONF"
+    chmod 600 "$CONF" 2>/dev/null || true
+}
+
+# Ask for the Gemini key when no key is stored yet. This is the first-start
+# setup step: transcription needs the key, so ask before anything else.
+ensure_gemini_key() {
+    [[ -n "${GEMINI_API_KEY:-}" ]] && return 0
+    [[ -n "$(config_get GEMINI_API_KEY)" ]] && return 0
+
+    local key=""
+    if command -v zenity >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
+        key="$(zenity --entry --title="qiro setup" \
+            --text="Paste your Gemini API key (starts with AIza).
+Get a free key at https://aistudio.google.com/apikey" \
+            --hide-text --width=460 2>/dev/null || true)"
+    elif command -v kdialog >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
+        key="$(kdialog --title "qiro setup" \
+            --password "Paste your Gemini API key (starts with AIza). Get a free key at https://aistudio.google.com/apikey" 2>/dev/null || true)"
+    fi
+
+    if [[ -z "$key" ]]; then
+        if [[ -t 0 ]]; then
+            printf 'Gemini API key (free key: https://aistudio.google.com/apikey): ' >&2
+            read -rs key
+            printf '\n' >&2
+        elif [[ ! -c /dev/stdin ]]; then
+            # A pipe or a file, for example from a script.
+            read -r key || key=""
+        fi
+    fi
+
+    if [[ -z "$key" ]]; then
+        die "no Gemini API key saved — run: qiro setup"
+    fi
+
+    if [[ "$key" != AIza* ]]; then
+        printf 'qiro: warning: Gemini keys usually start with AIza; saving it anyway\n' >&2
+    fi
+    save_config_line GEMINI_API_KEY "$key" || die "could not save the key to $CONF"
+    export GEMINI_API_KEY="$key"
+    printf 'qiro: Gemini API key saved to %s\n' "$CONF" >&2
+    return 0
+}
+
+# Any qiro CLI command goes straight to the recorder script.
+case "${1:-}" in
+    setup|setup-gemini|setup-groq)
+        exec "$APPDIR/usr/bin/qiro" "$@"
+        ;;
+    start|stop|toggle|cancel|status|--version|-V|--help|-h)
+        ensure_gemini_key || exit 1
+        exec "$APPDIR/usr/bin/qiro" "$@"
+        ;;
+    qiro)
+        shift
+        ensure_gemini_key || exit 1
+        exec "$APPDIR/usr/bin/qiro" "$@"
+        ;;
+    qiro-gui)
+        shift
+        ensure_gemini_key || exit 1
+        exec "$APPDIR/usr/bin/qiro-gui" "$@"
+        ;;
+esac
+
+# No arguments: show the floating widget, and ask for the key first.
+ensure_gemini_key || exit 1
+exec "$APPDIR/usr/bin/qiro-gui" show

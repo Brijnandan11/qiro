@@ -2,13 +2,32 @@
 
 Push-to-talk dictation for Linux/Wayland. Speak in any language, and get clean text typed into whatever window has focus. Hindi speech is converted to Hinglish (Hindi in Roman script), so it can be typed into any window. Other languages keep their own script. Transcription and live preview use the Gemini Live API (`models/gemini-3.5-transcribe-live`); optional cleanup uses Groq. Audio is never spoken back, and nothing is translated to English.
 
+## Get the AppImage
+
+One file, no install steps. Download `qiro-x86_64.AppImage` from the
+[releases page](https://github.com/Brijnandan11/qiro/releases), then:
+
+```bash
+chmod +x qiro-x86_64.AppImage
+./qiro-x86_64.AppImage          # shows the floating widget
+./qiro-x86_64.AppImage start    # or use the CLI
+```
+
+On the first start the AppImage asks for your Gemini API key and saves it to
+`~/.config/qiro/config` with mode 600. It contains its own Python, GTK4 and
+gtk4-layer-shell, so it runs on most 64-bit Linux distributions with Wayland
+and glibc 2.39 or newer (Ubuntu 24.04 and newer, Linux Mint 22, Debian 13,
+Fedora 40 and newer, openSUSE Leap 16, Arch). It still uses the microphone,
+typing tool and PipeWire from your distribution.
+
 ## Quick install (one command)
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Brijnandan11/qiro/main/install.sh)"
 ```
 
-The script installs deps, clones the repo, symlinks the binaries, and prompts you for your API keys.
+The script installs deps, clones the repo, symlinks the binaries, and asks for
+your Gemini API key (and, optionally, a Groq key).
 
 ## Setup your API keys (if you skipped it)
 
@@ -16,18 +35,18 @@ Save your Gemini AI Studio key (from https://aistudio.google.com/apikey).
 It is required for transcription and live preview:
 
 ```bash
-qiro setup-gemini AIza_YOUR_GEMINI_API_KEY
+qiro setup AIza_YOUR_GEMINI_API_KEY
 ```
 
-Or run `qiro setup-gemini` to be prompted.
+Or run `qiro setup` to be prompted. `qiro setup-gemini` does the same.
 
 Optional: save a free Groq key for text cleanup:
 
 ```bash
-qiro setup gsk_YOUR_GROQ_API_KEY_HERE
+qiro setup-groq gsk_YOUR_GROQ_API_KEY_HERE
 ```
 
-Or run `qiro setup` to be prompted. Without it, cleanup is skipped.
+Without it, cleanup is skipped.
 
 ## Use
 
@@ -75,7 +94,7 @@ qiro status        # recording | idle
 | `CLEANUP_ALWAYS` | `0` | set to `1` to always clean the transcript, at the cost of one extra round trip |
 | `MIC_SOURCE` | system default | see `pactl list short sources` |
 | `QIRO_TIMING` | — | set to `1` to print per-stage timings (finalize, transcribe, cleanup, insert) |
-| `QIRO_YDOTOOL_KEY_HOLD_MS` | `1` | ydotool key-hold duration in milliseconds; set to `20` to restore the previous ydotool default if a target app misses keystrokes |
+| `QIRO_YDOTOOL_KEY_HOLD_MS` | `1` | ydotool key-hold duration in milliseconds (inter-key delay is already `0`); set to `20` to restore the previous ydotool default if a target app misses keystrokes |
 | `OUTPUT` | `type` | `type` / `clipboard` / `both` |
 | `QIRO_LIVE_PREVIEW` | `1` | Set to `0` to hide live preview; otherwise it appears in a separate, non-focusable panel while recording |
 | `QIRO_PREVIEW_TIMEOUT_SECONDS` | `20` | WebSocket connect/setup timeout (3–60 seconds) |
@@ -108,7 +127,9 @@ The ledger also records final-stage timings, individual final API durations,
 and fixed cleanup-retry reason codes. It records injector completion as an
 action; it cannot confirm that the focused application's text buffer changed.
 Cleanup retries remain bounded for network errors, rate limits, provider
-errors, and empty successful responses. Permanent client errors stop retrying
+errors, and empty successful responses, and the whole cleanup pass has a 3 s
+budget before the local fallback is typed instead. A stalled IPv4 connect is
+retried after 0.7 s (IPv6 is skipped). Permanent client errors stop retrying
 immediately.
 
 Speech is transcribed in the language that was spoken with Gemini Live
@@ -141,6 +162,28 @@ qiro is designed for Wayland sessions. See [Requirements](#requirements) for
 the runtime dependencies; widget and shortcut support can also vary by
 compositor and desktop configuration.
 
+## Build the AppImage
+
+Docker is needed to build. The build uses Ubuntu 24.04 inside the container
+(GTK 4.14 is needed by the widget) so the result also starts on newer
+distributions.
+
+```bash
+./packaging/appimage/build.sh
+# -> dist/qiro-x86_64.AppImage
+```
+
+The build image compiles `gtk4-layer-shell` (Ubuntu 24.04 has no package for
+it) and bundles Python, PyGObject, websockets, GTK4, the GdkPixbuf loaders, the
+GLib schemas and the Adwaita icons. `libc`, the graphics driver and the sound
+stack stay on the host system.
+
+If you only want to check the AppImage without installing it:
+
+```bash
+./dist/qiro-x86_64.AppImage --appimage-extract-and-run qiro --version
+```
+
 ## Requirements
 
 `pw-record` (PipeWire), `curl`, `jq`, `wtype` (or `ydotool`), and for the widget `python3-gi`, GTK4, and `gtk4-layer-shell`. The widget floats above windows without taking focus.
@@ -152,6 +195,7 @@ bin/qiro          the recorder/transcriber
 bin/qiro-gui      the floating dictation widget
 bin/qiro-update   one-command updater
 etc/config.example     config template
+packaging/appimage/    AppImage build files
 history/               transcripts
 ```
 

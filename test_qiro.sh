@@ -25,15 +25,15 @@ echo "2️⃣  Checking config..."
 CONF="$HOME/.config/qiro/config"
 if [[ -f "$CONF" ]]; then
     echo "   ✅ Config exists: $CONF"
-    if grep -q "GROQ_API_KEY=" "$CONF"; then
-        KEY=$(sed -n 's/^GROQ_API_KEY=//p' "$CONF" | tail -n 1 | tr -d '"' | tr -d "'")
-        if [[ "$KEY" == gsk_* || "$KEY" == sk-* ]]; then
-            echo "   ✅ Groq API key configured"
+    if grep -q "GEMINI_API_KEY=" "$CONF"; then
+        KEY=$(sed -n 's/^GEMINI_API_KEY=//p' "$CONF" | tail -n 1 | tr -d '"' | tr -d "'")
+        if [[ -n "$KEY" ]]; then
+            echo "   ✅ Gemini API key configured"
         else
-            echo "   ⚠️  API key empty — run: qiro setup"
+            echo "   ⚠️  Gemini API key empty — run: qiro setup"
         fi
     else
-        echo "   ⚠️  No API key in config — run: qiro setup"
+        echo "   ⚠️  No Gemini API key in config — run: qiro setup"
     fi
 else
     echo "   ❌ Config not found — run: qiro setup"
@@ -116,6 +116,6 @@ echo ""
 echo "Common fixes:"
 echo "  • Widget doesn't appear: Log out/in (for input group), ensure Wayland"
 echo "  • Typing doesn't work: Start ydotoold (systemctl --user start ydotool)"
-echo "  • No API key: Run 'qiro setup' and enter your Groq key"
+echo "  • No API key: Run 'qiro setup' and enter your Gemini key"
 echo "  • Shortcut not working: Check your DE/WM settings, or run install again"
 echo ""

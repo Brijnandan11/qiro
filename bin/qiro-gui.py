@@ -26,6 +26,9 @@ WAIT_WIDTH = 140
 DRAG_THRESHOLD = 4
 ASSETS = Path(__file__).resolve().parent.parent / "assets" / "widget"
 QIRO = Path(__file__).resolve().parent / "qiro"
+# The launcher preloads gtk4-layer-shell for this GTK process only. Leaking it
+# into qiro would make every command qiro spawns ~20 ms slower (GTK startup).
+CHILD_ENV = {k: v for k, v in {**os.environ, "QIRO_QUIET": "1"}.items() if k != "LD_PRELOAD"}
 
 
 def runtime_dir() -> Path:
@@ -734,7 +737,7 @@ class QiroIcon(Gtk.ApplicationWindow):
                 [str(QIRO), "cancel"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env={**os.environ, "QIRO_QUIET": "1"},
+                env=CHILD_ENV,
             )
         except OSError:
             logging.debug("could not launch qiro cancel", exc_info=True)
@@ -768,7 +771,7 @@ class QiroIcon(Gtk.ApplicationWindow):
                 [str(QIRO), "start"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env={**os.environ, "QIRO_QUIET": "1"},
+                env=CHILD_ENV,
             )
         except OSError as exc:
             logging.error("could not launch qiro start: %s", exc)
@@ -805,14 +808,14 @@ class QiroIcon(Gtk.ApplicationWindow):
                 [str(QIRO), "stop"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env={**os.environ, "QIRO_QUIET": "1"},
+                env=CHILD_ENV,
             )
         except OSError as exc:
             logging.error("could not launch qiro stop: %s", exc)
             self._show_error("Could not run the transcription step")
             return
         if not self._poll_source:
-            self._poll_source = GLib.timeout_add(150, self._poll_status)
+            self._poll_source = GLib.timeout_add(50, self._poll_status)
 
     def _poll_status(self) -> bool:
         # The stop process exits only after the text has been typed, so its exit
