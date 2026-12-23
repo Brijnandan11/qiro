@@ -27,6 +27,7 @@ UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+ChangesEnvironment=yes
 ; Configuration lives in %APPDATA%\Qiro and is intentionally left on uninstall.
 
 [Languages]
@@ -41,7 +42,7 @@ Source: "..\..\dist\Qiro\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 [Registry]
 ; Add the install folder to the user PATH so `qiro` works in any new cmd/PowerShell
 ; window, like it does on Linux (Windows resolves `qiro` to `Qiro.exe`).
-Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath('{app}'); ChangesEnvironment: yes
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath('{app}')
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
