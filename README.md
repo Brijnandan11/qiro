@@ -39,14 +39,17 @@ pushed. To build locally instead, run `packaging\windows\build.ps1` (output:
 `installer\QiroSetup.exe`). For source builds and Windows details, read
 [WINDOWS.md](WINDOWS.md).
 
-On Windows, `Ctrl+Alt+Space` shows the widget and starts/stops recording
-(toggle, like Linux), and `Ctrl+Alt+X` cancels and hides. CLI:
+The installer adds `Qiro.exe` to your user PATH. Open a **new** cmd or
+PowerShell window after install and use the same `qiro` command as on Linux:
 
-```powershell
-Qiro.exe setup AIza_YOUR_GEMINI_API_KEY
-Qiro.exe            # floating widget + global hotkeys
-Qiro.exe status     # recording | idle
+```cmd
+qiro setup AIza_YOUR_GEMINI_API_KEY
+qiro            # floating widget + global hotkeys
+qiro status     # recording | idle
 ```
+
+On Windows, `Ctrl+Alt+Space` shows the widget and starts/stops recording
+(toggle, like Linux), and `Ctrl+Alt+X` cancels and hides.
 
 ## Quick install (one command, Linux)
 

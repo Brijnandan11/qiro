@@ -32,7 +32,9 @@ Hyprland are **never** used on Windows.
 1. Download `QiroSetup.exe` from the
    [releases page](https://github.com/Brijnandan11/qiro/releases) and run it.
    It installs to `%LOCALAPPDATA%\Programs\Qiro` by default, creates Start Menu
-   shortcuts, and optionally a desktop shortcut. No Python install and no admin
+   shortcuts, and optionally a desktop shortcut. It also adds that folder to
+   your user PATH, so after install you can type `qiro` in any new cmd or
+   PowerShell window (same command as Linux). No Python install and no admin
    rights are needed.
    - No installer? Use `Qiro-windows-portable.zip` from the same release:
      unzip it and run `Qiro\Qiro.exe`.
@@ -129,15 +131,21 @@ history).
 attaches to that console for output and prompts; when double-clicked it opens
 the widget and, on first run, a setup dialog.
 
-```powershell
-Qiro.exe setup AIza_YOUR_GEMINI_API_KEY   # or "Qiro.exe setup" to be prompted
-Qiro.exe setup-groq gsk_YOUR_GROQ_KEY     # optional cleanup
-Qiro.exe devices                          # list microphones ( * = default)
-Qiro.exe                                  # start widget + hotkeys (default)
-Qiro.exe status                           # "recording" or "idle"
-Qiro.exe stop                             # stop, transcribe, clean, type
-Qiro.exe quit                             # stop widget, unregister hotkeys
+After the installer runs, open a new cmd or PowerShell window and use `qiro`
+(Windows finds `Qiro.exe` on your PATH; `Qiro.exe` also works):
+
+```cmd
+qiro setup AIza_YOUR_GEMINI_API_KEY   # or "qiro setup" to be prompted
+qiro setup-groq gsk_YOUR_GROQ_KEY     # optional cleanup
+qiro devices                          # list microphones ( * = default)
+qiro                                  # start widget + hotkeys (default)
+qiro status                           # "recording" or "idle"
+qiro stop                             # stop, transcribe, clean, type
+qiro quit                             # stop widget, unregister hotkeys
 ```
+
+For the portable zip (no installer), run `Qiro\Qiro.exe` from the unzipped
+folder instead.
 
 Starting the widget when it is already running just shows it (a per-user
 named mutex prevents duplicate daemons). CLI commands talk to the daemon over
