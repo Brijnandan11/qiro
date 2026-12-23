@@ -71,9 +71,10 @@ var
 begin
   if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then
     exit;
-  NewPath := StringReplace(OrigPath, ';' + Param, '', [rfReplaceAll, rfIgnoreCase]);
-  NewPath := StringReplace(NewPath, Param + ';', '', [rfReplaceAll, rfIgnoreCase]);
-  NewPath := StringReplace(NewPath, ';;', ';', [rfReplaceAll, rfIgnoreCase]);
+  NewPath := OrigPath;
+  StringChangeEx(NewPath, ';' + Param, '', True);
+  StringChangeEx(NewPath, Param + ';', '', True);
+  StringChangeEx(NewPath, ';;', ';', True);
   if NewPath <> OrigPath then
     RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', NewPath);
 end;
