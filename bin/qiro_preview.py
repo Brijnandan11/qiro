@@ -30,10 +30,26 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "qiro"
+RUNTIME = Path(
+    os.environ.get("QIRO_STATE_DIR")
+    or (Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "qiro")
+)
 METRICS = RUNTIME / "preview-metrics.jsonl"
 GUI_SOCKET = RUNTIME / "gui.sock"
+GUI_PORT = RUNTIME / "gui.port"
+# Windows has no Unix domain socket in the standard library on every build, so
+# the widget publishes a 127.0.0.1 port in gui.port instead.
+GUI_TRANSPORT = "tcp" if os.name == "nt" else "unix"
 STOP_REQUESTED = False
+
+
+def _pread(fd: int, size: int, offset: int) -> bytes:
+    """os.pread does not exist on Windows; fall back to seek + read there."""
+    pread = getattr(os, "pread", None)
+    if pread is not None:
+        return pread(fd, size, offset)
+    os.lseek(fd, offset, os.SEEK_SET)
+    return os.read(fd, size)
 
 GEMINI_LIVE_WS_URL = (
     "wss://generativelanguage.googleapis.com/ws/"
@@ -131,14 +147,24 @@ def send_gui_event(event: dict[str, Any]) -> bool:
     """Best-effort, short-timeout IPC. The GUI never logs the preview payload."""
     started = time.monotonic_ns()
     delivered = False
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(0.15)
-            conn.connect(str(GUI_SOCKET))
-            conn.sendall(json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
-        delivered = True
-    except OSError:
-        pass
+    payload = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    if GUI_TRANSPORT == "tcp":
+        try:
+            port = int(GUI_PORT.read_text(encoding="ascii").strip())
+            with socket.create_connection(("127.0.0.1", port), timeout=0.15) as conn:
+                conn.sendall(payload)
+            delivered = True
+        except (OSError, ValueError):
+            pass
+    else:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.settimeout(0.15)
+                conn.connect(str(GUI_SOCKET))
+                conn.sendall(payload)
+            delivered = True
+        except OSError:
+            pass
     if event.get("event") == "preview_update":
         session_id = event.get("session_id")
         if isinstance(session_id, str):
@@ -155,13 +181,13 @@ def parse_wav_layout(fd: int, file_size: int) -> tuple[int, int, int, int] | Non
     """Return (data offset, frame bytes, sample rate, channels) for PCM RIFF WAV."""
     if file_size < 12:
         return None
-    head = os.pread(fd, 12, 0)
+    head = _pread(fd, 12, 0)
     if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
         return None
     offset = 12
     fmt: tuple[int, int, int, int, int] | None = None
     while offset + 8 <= file_size:
-        chunk = os.pread(fd, 8, offset)
+        chunk = _pread(fd, 8, offset)
         if len(chunk) != 8:
             return None
         chunk_id, chunk_size = struct.unpack("<4sI", chunk)
@@ -169,7 +195,7 @@ def parse_wav_layout(fd: int, file_size: int) -> tuple[int, int, int, int] | Non
         if chunk_id == b"fmt ":
             if chunk_size < 16 or data_offset + 16 > file_size:
                 return None
-            payload = os.pread(fd, 16, data_offset)
+            payload = _pread(fd, 16, data_offset)
             if len(payload) != 16:
                 return None
             audio_format, channels, rate, _byte_rate, frame_bytes, bits = struct.unpack("<HHIIHH", payload)
@@ -210,7 +236,7 @@ def read_wav_pcm(path: Path) -> tuple[bytes, int]:
             raise ValueError("invalid_audio")
         data_offset, frame_bytes, rate, _channels = layout
         usable = max(0, (size - data_offset) // frame_bytes) * frame_bytes
-        pcm = os.pread(fd, usable, data_offset) if usable else b""
+        pcm = _pread(fd, usable, data_offset) if usable else b""
         if not pcm:
             raise ValueError("empty_audio")
         return pcm, rate
@@ -671,7 +697,7 @@ async def gemini_live_worker(audio_path: Path, session_id: str, api_key: str, cf
 
                 byte_offset = data_offset + sent_frames * frame_bytes
                 byte_count = frames_to_send * frame_bytes
-                pcm = os.pread(fd, byte_count, byte_offset)
+                pcm = _pread(fd, byte_count, byte_offset)
                 if len(pcm) != byte_count:
                     await asyncio.sleep(POLL_SECONDS)
                     continue
@@ -700,7 +726,7 @@ async def gemini_live_worker(audio_path: Path, session_id: str, api_key: str, cf
                         frames_to_send = min(CHUNK_FRAMES, available - sent_frames)
                         byte_offset = data_offset + sent_frames * frame_bytes
                         byte_count = frames_to_send * frame_bytes
-                        pcm = os.pread(fd, byte_count, byte_offset)
+                        pcm = _pread(fd, byte_count, byte_offset)
                         if len(pcm) != byte_count:
                             break
                         await ws.send(json.dumps(_audio_message(pcm, sample_rate)))

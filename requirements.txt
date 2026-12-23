@@ -1,0 +1,4 @@
+# Shared Python runtime dependencies (Linux core is stdlib + curl/jq; the
+# Windows adapter uses these). sounddevice installs only on Windows.
+websockets>=12
+sounddevice>=0.4.6; sys_platform == "win32"

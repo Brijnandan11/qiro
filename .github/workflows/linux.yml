@@ -1,0 +1,22 @@
+name: Linux
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install websockets
+      - name: Run unit and integration tests
+        run: python -m unittest discover -s tests -v
+      - name: Syntax-check Linux shell and Python entry points
+        run: |
+          bash -n bin/qiro bin/qiro-gui bin/qiro-update install.sh
+          python -m py_compile bin/qiro_preview.py bin/qiro-gui.py

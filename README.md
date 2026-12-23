@@ -1,6 +1,8 @@
 # qiro
 
-Push-to-talk dictation for Linux/Wayland. Speak in any language, and get clean text typed into whatever window has focus. Hindi speech is converted to Hinglish (Hindi in Roman script), so it can be typed into any window. Other languages keep their own script. Transcription and live preview use the Gemini Live API (`models/gemini-3.5-transcribe-live`); optional cleanup uses Groq. Audio is never spoken back, and nothing is translated to English.
+Push-to-talk dictation for Linux/Wayland and Windows 10/11. Speak in any language, and get clean text typed into whatever window has focus. Hindi speech is converted to Hinglish (Hindi in Roman script), so it can be typed into any window. Other languages keep their own script. Transcription and live preview use the Gemini Live API (`models/gemini-3.5-transcribe-live`); optional cleanup uses Groq. Audio is never spoken back, and nothing is translated to English.
+
+**Platforms:** Linux (Wayland/Hyprland, PipeWire, GTK4 + Gtk4LayerShell) and Windows 10/11 (WASAPI via `sounddevice`, Win32 `SendInput`, global hotkeys, Tk floating widget). The same Gemini Live provider, model, cleanup and live-preview pipeline is shared by both. See [WINDOWS.md](WINDOWS.md) for Windows setup, build and known limitations.
 
 ## Get the AppImage
 
@@ -20,7 +22,33 @@ and glibc 2.39 or newer (Ubuntu 24.04 and newer, Linux Mint 22, Debian 13,
 Fedora 40 and newer, openSUSE Leap 16, Arch). It still uses the microphone,
 typing tool and PipeWire from your distribution.
 
-## Quick install (one command)
+## Get the Windows app
+
+Download `QiroSetup.exe` from the
+[releases page](https://github.com/Brijnandan11/qiro/releases), then run it.
+It installs `Qiro.exe` with its own Python runtime; no Python install and no
+admin rights are needed. On first launch, paste your Gemini API key into the
+setup dialog. The installer is not code-signed, so Windows SmartScreen may ask
+you to confirm the publisher ("More info" > "Run anyway").
+
+There is also `Qiro-windows-portable.zip` on the same release: unzip it and run
+`Qiro\Qiro.exe` to skip the installer and the Start Menu shortcuts.
+
+Each release is built by `.github/workflows/windows.yml` when a `v*` tag is
+pushed. To build locally instead, run `packaging\windows\build.ps1` (output:
+`installer\QiroSetup.exe`). For source builds and Windows details, read
+[WINDOWS.md](WINDOWS.md).
+
+On Windows, `Ctrl+Alt+Space` shows the widget and starts/stops recording
+(toggle, like Linux), and `Ctrl+Alt+X` cancels and hides. CLI:
+
+```powershell
+Qiro.exe setup AIza_YOUR_GEMINI_API_KEY
+Qiro.exe            # floating widget + global hotkeys
+Qiro.exe status     # recording | idle
+```
+
+## Quick install (one command, Linux)
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Brijnandan11/qiro/main/install.sh)"
@@ -191,13 +219,21 @@ If you only want to check the AppImage without installing it:
 ## Files
 
 ```
-bin/qiro          the recorder/transcriber
-bin/qiro-gui      the floating dictation widget
-bin/qiro-update   one-command updater
-etc/config.example     config template
-packaging/appimage/    AppImage build files
-history/               transcripts
+bin/qiro                 Linux recorder/transcriber (bash, PipeWire)
+bin/qiro-gui(.py)        Linux floating dictation widget (GTK4)
+bin/qiro_preview.py      shared Gemini Live preview/transcription worker
+bin/qiro-update          one-command updater
+etc/config.example       config template
+qiro/                    shared Python core + Windows platform adapters
+packaging/appimage/      Linux AppImage build files
+packaging/windows/       PyInstaller spec, Inno Setup script, build.ps1, icon
+installer/QiroSetup.exe  Windows installer output (built locally or by CI)
+history/                 transcripts (Linux ~/qiro/history, Windows %APPDATA%\Qiro\history)
+tests/                   unit/integration tests for both platforms
 ```
+
+Windows documentation: [WINDOWS.md](WINDOWS.md). Development and architecture:
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Transcript history
 
