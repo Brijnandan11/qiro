@@ -24,32 +24,45 @@ typing tool and PipeWire from your distribution.
 
 ## Get the Windows app
 
-Download `QiroSetup.exe` from the
-[releases page](https://github.com/Brijnandan11/qiro/releases), then run it.
+One file, same as Linux. Download and run
+[`QiroSetup.exe`](https://github.com/Brijnandan11/qiro/releases/download/v1.0.0/QiroSetup.exe)
+(also on the [releases page](https://github.com/Brijnandan11/qiro/releases)).
 It installs `Qiro.exe` with its own Python runtime; no Python install and no
-admin rights are needed. On first launch, paste your Gemini API key into the
-setup dialog. The installer is not code-signed, so Windows SmartScreen may ask
-you to confirm the publisher ("More info" > "Run anyway").
+admin rights are needed. The installer is not code-signed, so Windows
+SmartScreen may ask you to confirm the publisher ("More info" > "Run anyway").
 
-There is also `Qiro-windows-portable.zip` on the same release: unzip it and run
-`Qiro\Qiro.exe` to skip the installer and the Start Menu shortcuts.
+Steps:
 
-Each release is built by `.github/workflows/windows.yml` when a `v*` tag is
-pushed. To build locally instead, run `packaging\windows\build.ps1` (output:
-`installer\QiroSetup.exe`). For source builds and Windows details, read
-[WINDOWS.md](WINDOWS.md).
+1. Run `QiroSetup.exe`.
+2. On first launch, paste your Gemini API key into the setup dialog and click
+   **Save**. The key is stored in `%APPDATA%\Qiro\config`.
+3. Open a **new** cmd or PowerShell window and run `qiro` (or press
+   `Ctrl+Alt+Space`) to show the widget and start/stop recording.
 
-The installer adds `Qiro.exe` to your user PATH. Open a **new** cmd or
-PowerShell window after install and use the same `qiro` command as on Linux:
+The installer adds the Qiro folder to your user PATH, so `qiro` works in any
+new cmd or PowerShell window, same as on Linux:
 
 ```cmd
 qiro setup AIza_YOUR_GEMINI_API_KEY
 qiro            # floating widget + global hotkeys
 qiro status     # recording | idle
+qiro quit       # stop the widget
 ```
+
+Uninstalling removes the program and its PATH entry, and keeps `%APPDATA%\Qiro`
+(your config and history).
+
+There is also `Qiro-windows-portable.zip` on the same release: unzip it and run
+`Qiro\Qiro.exe` to skip the installer, the Start Menu shortcuts and the PATH
+entry.
 
 On Windows, `Ctrl+Alt+Space` shows the widget and starts/stops recording
 (toggle, like Linux), and `Ctrl+Alt+X` cancels and hides.
+
+Each release is built by `.github/workflows/windows.yml` when a `v*` tag is
+pushed. To build locally instead, run `packaging\windows\build.ps1` (output:
+`installer\QiroSetup.exe`). For source builds and Windows details, read
+[WINDOWS.md](WINDOWS.md).
 
 ## Quick install (one command, Linux)
 
