@@ -4,7 +4,53 @@ Push-to-talk dictation for Linux/Wayland and Windows 10/11. Speak in any languag
 
 **Platforms:** Linux (Wayland/Hyprland, PipeWire, GTK4 + Gtk4LayerShell) and Windows 10/11 (WASAPI via `sounddevice`, Win32 `SendInput`, global hotkeys, Tk floating widget). The same Gemini Live provider, model, cleanup and live-preview pipeline is shared by both. See [WINDOWS.md](WINDOWS.md) for Windows setup, build and known limitations.
 
-## Get the AppImage
+## Download
+
+| Your system | File to download |
+| --- | --- |
+| Windows 10/11 | **[QiroSetup.exe](https://github.com/Brijnandan11/qiro/releases/download/v1.0.0/QiroSetup.exe)** (one file) |
+| Linux | `qiro-x86_64.AppImage` from the [releases page](https://github.com/Brijnandan11/qiro/releases) |
+
+### Windows: one cmd line
+
+Open cmd and paste this one line. It downloads the installer and opens it:
+
+```cmd
+curl -L -o "%TEMP%\QiroSetup.exe" https://github.com/Brijnandan11/qiro/releases/download/v1.0.0/QiroSetup.exe && start "" "%TEMP%\QiroSetup.exe"
+```
+
+Then:
+
+1. If Windows SmartScreen shows a warning, click **More info**, then
+   **Run anyway**. The installer is not code-signed.
+2. On first launch, paste your Gemini API key into the setup dialog and click
+   **Save**. Get a key at <https://aistudio.google.com/apikey>.
+3. Open a **new** cmd window and type:
+
+```cmd
+qiro
+```
+
+The installer adds Qiro to your user PATH, so `qiro` works in any new cmd or
+PowerShell window, same as on Linux. Press `Ctrl+Alt+Space` to show the widget
+and start/stop recording. Press `Ctrl+Alt+X` to cancel.
+
+Other Windows commands (optional):
+
+```cmd
+qiro setup AIza_YOUR_GEMINI_API_KEY   # save the Gemini key without the dialog
+qiro status                           # recording | idle
+qiro quit                             # stop the widget
+```
+
+No Python install or admin rights are needed. Uninstall removes the program
+and its PATH entry, and keeps `%APPDATA%\Qiro` (config and history).
+
+There is also `Qiro-windows-portable.zip` on the same release: unzip it and
+run `Qiro\Qiro.exe` to skip the installer, the Start Menu shortcuts and the
+PATH entry.
+
+### Linux: AppImage
 
 One file, no install steps. Download `qiro-x86_64.AppImage` from the
 [releases page](https://github.com/Brijnandan11/qiro/releases), then:
@@ -22,42 +68,7 @@ and glibc 2.39 or newer (Ubuntu 24.04 and newer, Linux Mint 22, Debian 13,
 Fedora 40 and newer, openSUSE Leap 16, Arch). It still uses the microphone,
 typing tool and PipeWire from your distribution.
 
-## Get the Windows app
-
-One file, same as Linux. Download and run
-[`QiroSetup.exe`](https://github.com/Brijnandan11/qiro/releases/download/v1.0.0/QiroSetup.exe)
-(also on the [releases page](https://github.com/Brijnandan11/qiro/releases)).
-It installs `Qiro.exe` with its own Python runtime; no Python install and no
-admin rights are needed. The installer is not code-signed, so Windows
-SmartScreen may ask you to confirm the publisher ("More info" > "Run anyway").
-
-Steps:
-
-1. Run `QiroSetup.exe`.
-2. On first launch, paste your Gemini API key into the setup dialog and click
-   **Save**. The key is stored in `%APPDATA%\Qiro\config`.
-3. Open a **new** cmd or PowerShell window and run `qiro` (or press
-   `Ctrl+Alt+Space`) to show the widget and start/stop recording.
-
-The installer adds the Qiro folder to your user PATH, so `qiro` works in any
-new cmd or PowerShell window, same as on Linux:
-
-```cmd
-qiro setup AIza_YOUR_GEMINI_API_KEY
-qiro            # floating widget + global hotkeys
-qiro status     # recording | idle
-qiro quit       # stop the widget
-```
-
-Uninstalling removes the program and its PATH entry, and keeps `%APPDATA%\Qiro`
-(your config and history).
-
-There is also `Qiro-windows-portable.zip` on the same release: unzip it and run
-`Qiro\Qiro.exe` to skip the installer, the Start Menu shortcuts and the PATH
-entry.
-
-On Windows, `Ctrl+Alt+Space` shows the widget and starts/stops recording
-(toggle, like Linux), and `Ctrl+Alt+X` cancels and hides.
+### Build from source
 
 Each release is built by `.github/workflows/windows.yml` when a `v*` tag is
 pushed. To build locally instead, run `packaging\windows\build.ps1` (output:
