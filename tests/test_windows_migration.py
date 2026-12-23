@@ -64,10 +64,12 @@ class PathsTests(unittest.TestCase):
         self.assertEqual(paths.cache_dir(env, "windows"), Path("/localappdata/Qiro/cache"))
 
     def test_linux_paths_follow_xdg(self):
+        # Path joins with the host separator; the XDG rules are the same on any
+        # host (on Windows these roots are interpreted with backslashes).
         env = {"XDG_CONFIG_HOME": "/tmp/cfg", "XDG_RUNTIME_DIR": "/tmp/run", "XDG_DATA_HOME": "/tmp/data"}
-        self.assertEqual(str(paths.config_file(env, "linux")), "/tmp/cfg/qiro/config")
-        self.assertEqual(str(paths.state_dir(env, "linux")), "/tmp/run/qiro")
-        self.assertEqual(str(paths.history_dir(env, "linux")), "/tmp/data/qiro/history")
+        self.assertEqual(paths.config_file(env, "linux"), Path("/tmp/cfg") / "qiro" / "config")
+        self.assertEqual(paths.state_dir(env, "linux"), Path("/tmp/run") / "qiro")
+        self.assertEqual(paths.history_dir(env, "linux"), Path("/tmp/data") / "qiro" / "history")
 
     def test_overrides_win(self):
         env = {"QIRO_CONFIG": "/x/c", "QIRO_STATE_DIR": "/x/s", "QIRO_HISTORY": "/x/h"}
@@ -910,7 +912,7 @@ class PreviewPortabilityTests(unittest.TestCase):
             fd = os.open(path, os.O_RDONLY)
             try:
                 self.assertEqual(preview._pread(fd, 4, 2), b"2345")
-                with patch.object(preview.os, "pread", None):
+                with patch.object(preview.os, "pread", None, create=True):
                     self.assertEqual(preview._pread(fd, 4, 3), b"3456")
             finally:
                 os.close(fd)

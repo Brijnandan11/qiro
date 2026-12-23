@@ -23,6 +23,12 @@ import qiro_preview as preview
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks/scripts"))
 import summarize_qiro_usage as usage_summary
 
+# This suite drives the Linux pipeline: it runs the bash bin/qiro, reads it as
+# text, uses /tmp paths and os.pread. Windows coverage lives in
+# test_windows_migration.py.
+if sys.platform == "win32":
+    raise unittest.SkipTest("Linux-only suite; Windows coverage is in test_windows_migration.py")
+
 
 def pcm_wav(seconds=1):
     return preview.make_wav(b"\0\0" * (16000 * seconds))
