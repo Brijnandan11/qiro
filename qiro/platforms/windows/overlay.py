@@ -236,6 +236,9 @@ class QiroWidget:
         self._hide_job = None
         self._poll_job = None
         self._quitting = False
+        self._avatar_poses = {}
+        self._avatar_item = None
+        self._avatar_direction = (2, 2)
 
         self.root = tk.Tk()
         self.root.withdraw()
@@ -260,6 +263,7 @@ class QiroWidget:
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.canvas.bind("<ButtonPress-3>", self._on_right_click)
         self.canvas.configure(cursor="hand2")
+        self._load_avatar_poses()
         self.root.protocol("WM_DELETE_WINDOW", lambda: None)
         self.root.update_idletasks()
         _apply_noactivate(self.root)
@@ -318,6 +322,49 @@ class QiroWidget:
 
     # ------------------------------------------------------------ drawing ---
 
+    def _load_avatar_poses(self) -> None:
+        """Load the pre-rendered avatar angles without a runtime image library."""
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[3])) / "assets" / "widget" / "poses"
+        try:
+            self._avatar_poses = {
+                (row, col): self.tk.PhotoImage(file=str(base / f"pose-{row}-{col}.png"))
+                for row in range(5)
+                for col in range(5)
+            }
+        except Exception:
+            log.warning("could not load avatar cursor poses", exc_info=True)
+            self._avatar_poses = {}
+
+    def _update_avatar_pose(self) -> None:
+        if not self.visible or not self._avatar_poses or self.state not in ("idle", "done", "error"):
+            return
+        try:
+            if sys.platform == "win32":
+                class POINT(ctypes.Structure):
+                    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+                point = POINT()
+                if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+                    return
+                pointer_x, pointer_y = point.x, point.y
+            else:
+                pointer_x, pointer_y = self.root.winfo_pointerx(), self.root.winfo_pointery()
+            center_x = self.position[0] + self.size / 2
+            center_y = self.position[1] + self.size / 2
+            # A compact dead zone keeps the face calm when the pointer is nearby.
+            dx = max(-1.0, min(1.0, (pointer_x - center_x) / (self.size * 1.25)))
+            dy = max(-1.0, min(1.0, (pointer_y - center_y) / (self.size * 1.25)))
+            col = max(0, min(4, round(2 + dx * 2)))
+            row = max(0, min(4, round(2 + dy * 2)))
+            direction = (row, col)
+            if direction == self._avatar_direction:
+                return
+            self._avatar_direction = direction
+            if self._avatar_item is not None:
+                self.canvas.itemconfigure(self._avatar_item, image=self._avatar_poses[direction])
+        except Exception:
+            log.debug("could not update avatar cursor pose", exc_info=True)
+
     def _draw_icon(self, state: str) -> None:
         tk = self.tk
         s = self.scale
@@ -329,6 +376,14 @@ class QiroWidget:
         self.canvas.configure(width=width, height=height)
         self.canvas.delete("all")
         self._timer_item = None
+        self._avatar_item = None
+
+        if state in ("idle", "done", "error") and self._avatar_poses:
+            self._avatar_item = self.canvas.create_image(
+                width // 2, height // 2, image=self._avatar_poses[self._avatar_direction]
+            )
+            self._place(width, height)
+            return
 
         cx = int(self.size * 0.5) if expanded else int(width * 0.5)
         cy = int(height * 0.55) if self._timer_text else int(height * 0.5)
@@ -746,6 +801,7 @@ class QiroWidget:
         except Exception:
             log.exception("widget queue handling failed")
         self._update_timer()
+        self._update_avatar_pose()
         if not self._quitting:
             self._poll_job = self.root.after(50, self._poll)
 
