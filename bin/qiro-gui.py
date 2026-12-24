@@ -12,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -56,15 +57,13 @@ logging.basicConfig(
 
 
 class MascotView(Gtk.DrawingArea):
-    """The floating widget mascot: head tracking, blinks, boops and faces."""
+    """The floating widget mascot: live cursor eyes, head lean, blinks, boops."""
 
     SIZE = 100
-    DEAD_ZONE = 14.0
-    HYSTERESIS = 0.12
+    FRAME = 256.0
     SQUASH_SECONDS = 0.42
-    # Clockwise from the right, matching atan2 with y pointing down.
-    # Cells run up-left, up, up-right, left, centre, right, down-left, down, down-right.
-    SECTOR_CELLS = (5, 8, 7, 6, 3, 0, 1, 2)
+    # Eye centres in 256x256 frame coordinates: (x, y, outer-corner side).
+    EYES = ((99.0, 134.6, -1.0), (160.0, 134.6, 1.0))
     STATE_FACES = {
         "recording": "brij-react-0.png",
         "working": "brij-react-7.png",
@@ -72,12 +71,12 @@ class MascotView(Gtk.DrawingArea):
         "error": "brij-react-6.png",
     }
     PAYOFFS = ("brij-react-1.png", "brij-react-2.png", "brij-react-8.png")
+    IDLE_BASE = "brij-idle-base.png"
+    IDLE_FACE = "brij-idle.png"
 
     def __init__(self):
         super().__init__()
         self._state = "idle"
-        self._direction = 4
-        self._sector = -1
         self._pixbufs = {}
         self._override = None
         self._override_source = 0
@@ -86,6 +85,12 @@ class MascotView(Gtk.DrawingArea):
         self._squash_started = 0.0
         self._boop_count = 0
         self._boop_at = 0.0
+        self._gaze_x = 0.0
+        self._gaze_y = 0.0
+        self._target_x = 0.0
+        self._target_y = 0.0
+        self._phase = 0.0
+        self._last_tick = time.monotonic()
         self.set_content_width(self.SIZE)
         self.set_content_height(self.SIZE)
         self.set_size_request(self.SIZE, self.SIZE)
@@ -95,13 +100,13 @@ class MascotView(Gtk.DrawingArea):
         for name in self._all_frames():
             self._pixbuf(name)
         self._schedule_blink()
+        self._anim_source = GLib.timeout_add(33, self._tick_anim)
 
     @staticmethod
     def _all_frames():
-        names = [f"brij-dir-{i}.png" for i in range(9)]
-        names += ["brij-react-0.png", "brij-react-1.png", "brij-react-2.png",
-                  "brij-react-6.png", "brij-react-7.png", "brij-react-8.png"]
-        return names
+        return [MascotView.IDLE_BASE, MascotView.IDLE_FACE,
+                "brij-react-0.png", "brij-react-1.png", "brij-react-2.png",
+                "brij-react-6.png", "brij-react-7.png", "brij-react-8.png"]
 
     def _pixbuf(self, name):
         if name not in self._pixbufs:
@@ -118,50 +123,132 @@ class MascotView(Gtk.DrawingArea):
         self._state = state
         if state == "error":
             self._clear_override()
+        if state != "idle":
+            self._clear_override()
         self.queue_draw()
 
-    def aim(self, x, y, width, height):
-        if self._state != "idle" or self._override is not None:
+    # ------------------------------------------------------ cursor tracking -
+
+    def set_gaze(self, gx, gy):
+        """Target look direction, each axis in -1..1."""
+        gx = max(-1.0, min(1.0, gx))
+        gy = max(-1.0, min(1.0, gy))
+        if abs(gx - self._target_x) < 0.004 and abs(gy - self._target_y) < 0.004:
             return
-        dx = x - width / 2.0
-        dy = y - height / 2.0
-        if math.hypot(dx, dy) < self.DEAD_ZONE:
-            if self._sector != -1:
-                self._sector = -1
-                self._set_direction(4)
-            return
-        count = len(self.SECTOR_CELLS)
-        sector_size = (math.pi * 2) / count
-        angle = math.atan2(dy, dx)
-        if self._sector != -1:
-            delta = math.atan2(math.sin(angle - self._sector * sector_size),
-                               math.cos(angle - self._sector * sector_size))
-            if abs(delta) < sector_size / 2 + self.HYSTERESIS:
-                return
-        self._sector = (round(angle / sector_size) + count) % count
-        self._set_direction(self.SECTOR_CELLS[self._sector])
+        self._target_x = gx
+        self._target_y = gy
 
-    def pointer_leave(self):
-        self._sector = -1
-        self._set_direction(4)
+    def reset_gaze(self):
+        self._target_x = 0.0
+        self._target_y = 0.0
+        self._gaze_x = 0.0
+        self._gaze_y = 0.0
+        self.queue_draw()
 
-    def _set_direction(self, cell):
-        if self._direction != cell:
-            self._direction = cell
-            if self._state == "idle" and self._override is None:
-                self.queue_draw()
+    def _tick_anim(self):
+        now = time.monotonic()
+        dt = min(0.1, max(0.0, now - self._last_tick))
+        self._last_tick = now
+        if not self.get_mapped():
+            return True
+        if self._state == "idle" and self._override is None:
+            self._phase = (self._phase + dt) % 100.0
+            k = 1.0 - math.exp(-dt * 13.0)
+            self._gaze_x += (self._target_x - self._gaze_x) * k
+            self._gaze_y += (self._target_y - self._gaze_y) * k
+            if abs(self._target_x - self._gaze_x) < 0.002:
+                self._gaze_x = self._target_x
+            if abs(self._target_y - self._gaze_y) < 0.002:
+                self._gaze_y = self._target_y
+        self.queue_draw()
+        return True
 
-    def _current_frame(self):
-        if self._override:
-            return self._override
-        if self._state == "idle":
-            return f"brij-dir-{self._direction}.png"
-        return self.STATE_FACES.get(self._state, "brij-dir-4.png")
+    # ----------------------------------------------------------- drawing ----
 
-    def _draw(self, area, cr, width, height):
-        pix = self._pixbuf(self._current_frame()) or self._pixbuf("brij-dir-4.png")
+    @staticmethod
+    def _eye_path(cr, cx, cy, side):
+        def P(u, v):
+            return cx + side * u, cy + v
+        cr.move_to(*P(-15.5, 2.0))
+        cr.curve_to(*P(-7.0, -15.5), *P(7.0, -16.0), *P(16.5, 0.5))
+        cr.curve_to(*P(8.5, 12.5), *P(-8.5, 13.5), *P(-15.5, 2.0))
+        cr.close_path()
+
+    def _draw_eyes(self, cr, gx, gy):
+        for cx, cy, side in self.EYES:
+            ix = cx + gx * 9.6
+            iy = cy + gy * 4.2
+            # Sclera with a soft shadow under the upper lid.
+            cr.save()
+            self._eye_path(cr, cx, cy, side)
+            cr.set_source_rgb(0.99, 0.975, 0.95)
+            cr.fill_preserve()
+            cr.clip()
+            grad = cairo.LinearGradient(0, cy - 14, 0, cy + 2)
+            grad.add_color_stop_rgba(0.0, 0.45, 0.28, 0.16, 0.28)
+            grad.add_color_stop_rgba(1.0, 0.45, 0.28, 0.16, 0.0)
+            cr.set_source(grad)
+            cr.paint()
+            # Iris, pupil and highlights.
+            cr.arc(ix, iy, 9.3, 0, 2 * math.pi)
+            cr.set_source_rgb(0.36, 0.20, 0.075)
+            cr.fill_preserve()
+            cr.set_source_rgb(0.12, 0.055, 0.02)
+            cr.set_line_width(1.9)
+            cr.stroke()
+            cr.arc(ix, iy, 4.9, 0, 2 * math.pi)
+            cr.set_source_rgb(0.035, 0.025, 0.02)
+            cr.fill()
+            cr.arc(ix - 3.3, iy - 3.4, 2.35, 0, 2 * math.pi)
+            cr.set_source_rgb(1, 1, 1)
+            cr.fill()
+            cr.arc(ix + 2.7, iy + 2.9, 1.0, 0, 2 * math.pi)
+            cr.set_source_rgba(1, 1, 1, 0.55)
+            cr.fill()
+            cr.restore()
+
+            # Lash line, outer wing, lower lid and eyelid crease.
+            cr.save()
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.set_line_join(cairo.LINE_JOIN_ROUND)
+
+            def P(u, v):
+                return cx + side * u, cy + v
+            cr.set_source_rgb(0.055, 0.035, 0.025)
+            cr.set_line_width(4.3)
+            cr.move_to(*P(-15.5, 2.0))
+            cr.curve_to(*P(-7.0, -15.5), *P(7.0, -16.0), *P(16.5, 0.5))
+            cr.stroke()
+            cr.set_line_width(2.8)
+            cr.move_to(*P(15.5, 0.8))
+            cr.line_to(*P(20.0, -2.8))
+            cr.stroke()
+            cr.set_line_width(2.0)
+            cr.set_source_rgb(0.09, 0.055, 0.035)
+            cr.move_to(*P(16.0, 0.9))
+            cr.curve_to(*P(8.5, 12.5), *P(-8.5, 13.5), *P(-15.5, 2.0))
+            cr.stroke()
+            cr.set_line_width(1.2)
+            cr.set_source_rgba(0.55, 0.30, 0.16, 0.45)
+            cr.move_to(*P(-8.0, -17.2))
+            cr.curve_to(*P(-3.0, -19.4), *P(3.0, -19.4), *P(8.0, -17.6))
+            cr.stroke()
+            cr.restore()
+
+    def _paint_frame(self, cr, pix, width, height):
         if pix is None:
             return
+        scale = min(width / pix.get_width(), height / pix.get_height())
+        pw, ph = pix.get_width() * scale, pix.get_height() * scale
+        cr.save()
+        cr.translate((width - pw) / 2.0, (height - ph) / 2.0)
+        cr.scale(scale, scale)
+        Gdk.cairo_set_source_pixbuf(cr, pix, 0, 0)
+        cr.rectangle(0, 0, pix.get_width(), pix.get_height())
+        cr.fill()
+        cr.restore()
+
+    def _draw(self, area, cr, width, height):
         cr.save()
         if self._squash_started:
             t = min(1.0, (time.monotonic() - self._squash_started) / self.SQUASH_SECONDS)
@@ -169,12 +256,36 @@ class MascotView(Gtk.DrawingArea):
             cr.translate(width / 2.0, height * 0.78)
             cr.scale(sx, sy)
             cr.translate(-width / 2.0, -height * 0.78)
-        scale = min(width / pix.get_width(), height / pix.get_height())
-        pw, ph = pix.get_width() * scale, pix.get_height() * scale
-        cr.translate((width - pw) / 2.0, (height - ph) / 2.0)
+
+        if self._override is not None or self._state != "idle":
+            frame = self._override or self.STATE_FACES.get(self._state, self.IDLE_FACE)
+            self._paint_frame(cr, self._pixbuf(frame) or self._pixbuf(self.IDLE_FACE),
+                              width, height)
+            cr.restore()
+            return
+
+        # Idle: draw the blank-eyed face, then live eyes and a small head lean.
+        base = self._pixbuf(self.IDLE_BASE)
+        if base is None:
+            self._paint_frame(cr, self._pixbuf(self.IDLE_FACE), width, height)
+            cr.restore()
+            return
+        scale = min(width, height) / self.FRAME
+        cr.translate((width - self.FRAME * scale) / 2.0,
+                     (height - self.FRAME * scale) / 2.0)
         cr.scale(scale, scale)
-        Gdk.cairo_set_source_pixbuf(cr, pix, 0, 0)
-        cr.paint()
+        gx, gy = self._gaze_x, self._gaze_y
+        bob = math.sin(self._phase * 1.9) * 1.5
+        cr.save()
+        cr.translate(128.0, 238.0)
+        cr.rotate(gx * 0.048)
+        cr.translate(-128.0, -238.0)
+        cr.translate(gx * 6.5, gy * 3.0 + bob)
+        Gdk.cairo_set_source_pixbuf(cr, base, 0, 0)
+        cr.rectangle(0, 0, int(self.FRAME), int(self.FRAME))
+        cr.fill()
+        self._draw_eyes(cr, gx, gy)
+        cr.restore()
         cr.restore()
 
     @staticmethod
@@ -187,6 +298,8 @@ class MascotView(Gtk.DrawingArea):
                 u = u * u * (3.0 - 2.0 * u)
                 return x0 + (x1 - x0) * u, y0 + (y1 - y0) * u
         return 1.0, 1.0
+
+    # ------------------------------------------------------ reaction faces --
 
     def _clear_override(self):
         if self._override_source:
@@ -255,7 +368,6 @@ class MascotView(Gtk.DrawingArea):
         self.queue_draw()
         return True
 
-
 class QiroIcon(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application, cli_state: dict):
         super().__init__(application=app)
@@ -301,10 +413,14 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.margin_x = 0
         self.margin_y = 0
         
+        self._global_cursor_ok = False
+        self._hypr_sock = None
+        self._cursor_source = 0
         self._build_ui()
         self._build_preview_panel(app)
         self._setup_socket()
         self._detect_monitor()
+        self._cursor_source = GLib.timeout_add(33, self._tick_cursor)
 
     def _build_ui(self) -> None:
         Gtk4LayerShell.init_for_window(self)
@@ -606,11 +722,90 @@ class QiroIcon(Gtk.ApplicationWindow):
             self.timer_label.set_text(f"{self._fmt_timer(final)}  ·  done")
         self._timer_started_at = 0.0
 
+    # ------------------------------------------------- global cursor tracking -
+
+    def _hypr_socket_path(self):
+        base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        candidates = []
+        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+        if sig:
+            candidates.append(Path(base) / "hypr" / sig / ".socket.sock")
+        try:
+            candidates += sorted(Path(base, "hypr").glob("*/.socket.sock"))
+        except OSError:
+            pass
+        for path in candidates:
+            if path.exists():
+                return path
+        return None
+
+    def _query_hypr_cursor(self):
+        """Read the real cursor position from the Hyprland IPC socket."""
+        path = self._hypr_sock
+        if path is None or not path.exists():
+            path = self._hypr_socket_path()
+            self._hypr_sock = path
+            if path is None:
+                return None
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(0.15)
+        try:
+            sock.connect(str(path))
+            sock.sendall(b"j/cursorpos")
+            chunks = []
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+        except OSError:
+            self._hypr_sock = None
+            return None
+        finally:
+            sock.close()
+        try:
+            point = json.loads(b"".join(chunks).decode())
+            return float(point["x"]), float(point["y"])
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def _aim_at(self, px, py, cx, cy, width):
+        dx = px - cx
+        dy = py - cy
+        dist = math.hypot(dx, dy)
+        dead = 16.0
+        if dist <= dead:
+            self.art.set_gaze(0.0, 0.0)
+            return
+        reach = 150.0
+        mag = min(1.0, (dist - dead) / reach) ** 0.85
+        self.art.set_gaze(dx / dist * mag, dy / dist * mag)
+
+    def _tick_cursor(self):
+        if not self.visible:
+            return True
+        point = self._query_hypr_cursor()
+        if point is None:
+            self._global_cursor_ok = False
+            return True
+        self._global_cursor_ok = True
+        width = self.button.get_width() or SIZE
+        height = self.button.get_height() or SIZE
+        cx = self.monitor_x + self.reserved_left + self.margin_x + width / 2.0
+        cy = self.monitor_y + self.reserved_top + self.margin_y + height / 2.0
+        self._aim_at(point[0], point[1], cx, cy, width)
+        return True
+
     def _on_mascot_motion(self, controller, x, y) -> None:
-        self.art.aim(x, y, self.button.get_width() or SIZE, self.button.get_height() or SIZE)
+        if self._global_cursor_ok:
+            return
+        width = self.button.get_width() or SIZE
+        height = self.button.get_height() or SIZE
+        self._aim_at(x, y, width / 2.0, height / 2.0, width)
 
     def _on_mascot_leave(self, controller) -> None:
-        self.art.pointer_leave()
+        if not self._global_cursor_ok:
+            self.art.set_gaze(0.0, 0.0)
 
     def _on_primary_pressed(self, gesture, n_press, x, y) -> None:
         if self.state == "working":
@@ -979,6 +1174,7 @@ class QiroIcon(Gtk.ApplicationWindow):
             # until the shell wrapper had exited.
             self._launch_cancel()
         self._set_icon("idle")
+        self.art.reset_gaze()
         self.win.set_visible(False)
         self.visible = False
 

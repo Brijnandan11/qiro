@@ -197,7 +197,7 @@ shortcuts, and leaves `%APPDATA%\Qiro` intact on uninstall.
 
 `build.ps1` runs the test suite, PyInstaller and Inno Setup in one step.
 `packaging/windows/make_icon.py` regenerates `qiro.ico` from
-`assets/widget/brij-dir-4.png` (needs Pillow).
+`assets/widget/brij-idle.png` (needs Pillow).
 
 ## Architecture
 

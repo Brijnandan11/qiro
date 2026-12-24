@@ -154,5 +154,5 @@ or run everything (tests, exe, installer) in one step:
 powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 ```
 
-The app icon is generated from `assets/widget/brij-dir-4.png` by
+The app icon is generated from `assets/widget/brij-idle.png` by
 `packaging/windows/make_icon.py` (needs Pillow).

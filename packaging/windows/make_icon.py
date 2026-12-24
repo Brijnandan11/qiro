@@ -1,4 +1,4 @@
-"""Regenerate qiro.ico from assets/widget/brij-dir-4.png.
+"""Regenerate qiro.ico from assets/widget/brij-idle.png.
 
 Needs Pillow (PIL). Run from the repo root:
     python packaging/windows/make_icon.py
@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ART = ROOT / "assets" / "widget" / "brij-dir-4.png"
+ART = ROOT / "assets" / "widget" / "brij-idle.png"
 OUT_DIR = Path(__file__).resolve().parent
 ICO = OUT_DIR / "qiro.ico"
 PNG = OUT_DIR / "qiro.png"
