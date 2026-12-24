@@ -173,7 +173,7 @@ class MascotView(Gtk.DrawingArea):
                 setattr(self, attr, getattr(self, target))
         moved = any(abs(a - b) > 0.0008 for a, b in zip(
             before, (self._gaze_x, self._gaze_y, self._head_x, self._head_y)))
-        if moved or self._squash_started or (now - self._last_draw) >= 0.135:
+        if moved or self._squash_started or (now - self._last_draw) >= 0.20:
             self._last_draw = now
             self.queue_draw()
         return True
