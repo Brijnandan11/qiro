@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import os
+import random
 import socket
 import subprocess
 import sys
@@ -15,9 +16,10 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
+gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk4LayerShell", "1.0")
 
-from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Gtk4LayerShell
 from qiro_preview import accept_preview_event, log_metric
 
 SIZE = 104
@@ -53,6 +55,207 @@ logging.basicConfig(
 )
 
 
+class MascotView(Gtk.DrawingArea):
+    """The floating widget mascot: head tracking, blinks, boops and faces."""
+
+    SIZE = 100
+    DEAD_ZONE = 14.0
+    HYSTERESIS = 0.12
+    SQUASH_SECONDS = 0.42
+    # Clockwise from the right, matching atan2 with y pointing down.
+    # Cells run up-left, up, up-right, left, centre, right, down-left, down, down-right.
+    SECTOR_CELLS = (5, 8, 7, 6, 3, 0, 1, 2)
+    STATE_FACES = {
+        "recording": "brij-react-0.png",
+        "working": "brij-react-7.png",
+        "done": "brij-react-8.png",
+        "error": "brij-react-6.png",
+    }
+    PAYOFFS = ("brij-react-1.png", "brij-react-2.png", "brij-react-8.png")
+
+    def __init__(self):
+        super().__init__()
+        self._state = "idle"
+        self._direction = 4
+        self._sector = -1
+        self._pixbufs = {}
+        self._override = None
+        self._override_source = 0
+        self._blink_source = 0
+        self._squash_source = 0
+        self._squash_started = 0.0
+        self._boop_count = 0
+        self._boop_at = 0.0
+        self.set_content_width(self.SIZE)
+        self.set_content_height(self.SIZE)
+        self.set_size_request(self.SIZE, self.SIZE)
+        self.set_can_target(False)
+        self.add_css_class("wf-art")
+        self.set_draw_func(self._draw)
+        for name in self._all_frames():
+            self._pixbuf(name)
+        self._schedule_blink()
+
+    @staticmethod
+    def _all_frames():
+        names = [f"brij-dir-{i}.png" for i in range(9)]
+        names += ["brij-react-0.png", "brij-react-1.png", "brij-react-2.png",
+                  "brij-react-6.png", "brij-react-7.png", "brij-react-8.png"]
+        return names
+
+    def _pixbuf(self, name):
+        if name not in self._pixbufs:
+            path = ASSETS / name
+            try:
+                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 256, 256, True)
+            except Exception:
+                logging.exception("could not load mascot frame %s", path)
+                pix = None
+            self._pixbufs[name] = pix
+        return self._pixbufs[name]
+
+    def set_state(self, state):
+        self._state = state
+        if state == "error":
+            self._clear_override()
+        self.queue_draw()
+
+    def aim(self, x, y, width, height):
+        if self._state != "idle" or self._override is not None:
+            return
+        dx = x - width / 2.0
+        dy = y - height / 2.0
+        if math.hypot(dx, dy) < self.DEAD_ZONE:
+            if self._sector != -1:
+                self._sector = -1
+                self._set_direction(4)
+            return
+        count = len(self.SECTOR_CELLS)
+        sector_size = (math.pi * 2) / count
+        angle = math.atan2(dy, dx)
+        if self._sector != -1:
+            delta = math.atan2(math.sin(angle - self._sector * sector_size),
+                               math.cos(angle - self._sector * sector_size))
+            if abs(delta) < sector_size / 2 + self.HYSTERESIS:
+                return
+        self._sector = (round(angle / sector_size) + count) % count
+        self._set_direction(self.SECTOR_CELLS[self._sector])
+
+    def pointer_leave(self):
+        self._sector = -1
+        self._set_direction(4)
+
+    def _set_direction(self, cell):
+        if self._direction != cell:
+            self._direction = cell
+            if self._state == "idle" and self._override is None:
+                self.queue_draw()
+
+    def _current_frame(self):
+        if self._override:
+            return self._override
+        if self._state == "idle":
+            return f"brij-dir-{self._direction}.png"
+        return self.STATE_FACES.get(self._state, "brij-dir-4.png")
+
+    def _draw(self, area, cr, width, height):
+        pix = self._pixbuf(self._current_frame()) or self._pixbuf("brij-dir-4.png")
+        if pix is None:
+            return
+        cr.save()
+        if self._squash_started:
+            t = min(1.0, (time.monotonic() - self._squash_started) / self.SQUASH_SECONDS)
+            sx, sy = self._squash_scale(t)
+            cr.translate(width / 2.0, height * 0.78)
+            cr.scale(sx, sy)
+            cr.translate(-width / 2.0, -height * 0.78)
+        scale = min(width / pix.get_width(), height / pix.get_height())
+        pw, ph = pix.get_width() * scale, pix.get_height() * scale
+        cr.translate((width - pw) / 2.0, (height - ph) / 2.0)
+        cr.scale(scale, scale)
+        Gdk.cairo_set_source_pixbuf(cr, pix, 0, 0)
+        cr.paint()
+        cr.restore()
+
+    @staticmethod
+    def _squash_scale(t):
+        keys = ((0.0, 1.0, 1.0), (0.18, 1.10, 0.86), (0.45, 0.95, 1.08),
+                (0.72, 1.03, 0.97), (1.0, 1.0, 1.0))
+        for (t0, x0, y0), (t1, x1, y1) in zip(keys, keys[1:]):
+            if t <= t1:
+                u = (t - t0) / (t1 - t0)
+                u = u * u * (3.0 - 2.0 * u)
+                return x0 + (x1 - x0) * u, y0 + (y1 - y0) * u
+        return 1.0, 1.0
+
+    def _clear_override(self):
+        if self._override_source:
+            try:
+                GLib.source_remove(self._override_source)
+            except Exception:
+                pass
+            self._override_source = 0
+        self._override = None
+
+    def _flash(self, frame, seconds, then=None):
+        self._clear_override()
+        self._override = frame
+        self.queue_draw()
+
+        def finish():
+            self._override_source = 0
+            if then is not None:
+                then()
+            else:
+                self._override = None
+                self.queue_draw()
+            return False
+
+        self._override_source = GLib.timeout_add(max(1, int(seconds * 1000)), finish)
+
+    def _schedule_blink(self):
+        if self._blink_source:
+            try:
+                GLib.source_remove(self._blink_source)
+            except Exception:
+                pass
+        self._blink_source = GLib.timeout_add(random.randint(2800, 5200), self._blink)
+
+    def _blink(self):
+        self._blink_source = 0
+        if (self._state == "idle" and self._override is None
+                and self.get_mapped() and self.get_realized()):
+            self._flash("brij-react-0.png", 0.16)
+        self._schedule_blink()
+        return False
+
+    def boop(self):
+        self._start_squash()
+        now = time.monotonic()
+        self._boop_count = self._boop_count + 1 if now - self._boop_at < 1.6 else 1
+        self._boop_at = now
+        if self._boop_count >= 4:
+            self._boop_count = 0
+            self._flash("brij-react-6.png", 1.1)
+        else:
+            payoff = self.PAYOFFS[(self._boop_count - 1) % len(self.PAYOFFS)]
+            self._flash("brij-react-0.png", 0.12, lambda: self._flash(payoff, 0.46))
+
+    def _start_squash(self):
+        self._squash_started = time.monotonic()
+        if not self._squash_source:
+            self._squash_source = GLib.timeout_add(16, self._tick_squash)
+
+    def _tick_squash(self):
+        if self._squash_started and (time.monotonic() - self._squash_started) >= self.SQUASH_SECONDS:
+            self._squash_started = 0.0
+            self._squash_source = 0
+            self.queue_draw()
+            return False
+        self.queue_draw()
+        return True
+
+
 class QiroIcon(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application, cli_state: dict):
         super().__init__(application=app)
@@ -77,7 +280,6 @@ class QiroIcon(Gtk.ApplicationWindow):
         self._start_source = 0
         self._cancel_on_start = False
         self._stop_process = None
-        self._icons = {}
         self._detected_at = 0.0
         self.error_text = ""
         self.preview_session = ""
@@ -176,6 +378,12 @@ class QiroIcon(Gtk.ApplicationWindow):
         secondary = Gtk.GestureClick(button=3)
         secondary.connect("pressed", self._on_secondary_pressed)
         self.button.add_controller(secondary)
+
+        self.art = MascotView()
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", self._on_mascot_motion)
+        motion.connect("leave", self._on_mascot_leave)
+        self.button.add_controller(motion)
 
         self.timer_label = Gtk.Label(label="0.0 s")
         self.timer_label.add_css_class("wf-timer")
@@ -304,20 +512,12 @@ class QiroIcon(Gtk.ApplicationWindow):
             )
 
     def _icon_widget(self, name: str) -> Gtk.Widget:
-        """Return a cached picture for a widget asset.
+        """Return the shared mascot canvas.
 
-        Loading and rasterising the SVG on every state change added a visible
-        pause on each click, so each asset is read once and re-parented.
+        Its frames are cached pixbufs, so a state change never loads a file
+        or rasterises an SVG on the GTK main loop.
         """
-        widget = self._icons.get(name)
-        if widget is None:
-            widget = Gtk.Picture.new_for_filename(str(ASSETS / name))
-            widget.set_content_fit(Gtk.ContentFit.CONTAIN)
-            widget.set_size_request(100, 100)
-            widget.set_can_target(False)
-            widget.add_css_class("wf-art")
-            self._icons[name] = widget
-        return widget
+        return self.art
 
     def _set_icon(self, state: str) -> None:
         for child in list(self.button):
@@ -326,49 +526,35 @@ class QiroIcon(Gtk.ApplicationWindow):
         self.button.remove_css_class("wf-working")
         self.button.remove_css_class("wf-expanded")
 
+        art = self._icon_widget("mascot")
+        art.set_state(state)
+        self._icon = art
+        self._spinner = None
+
         if state in ("recording", "working"):
             self.button.add_css_class(f"wf-{state}")
-            image_name = "listening.svg" if state == "recording" else "waiting.svg"
-            art = self._icon_widget(image_name)
             self.button.append(art)
             self.button.add_css_class("wf-expanded")
             self.button.set_size_request(-1, SIZE)
-            self._icon = art
 
             label = Gtk.Label(label="Listening" if state == "recording" else "Wait")
             label.set_can_target(False)
             label.add_css_class("wf-caption")
             self.button.append(label)
-            self._spinner = None
         else:
             self.button.set_size_request(SIZE, SIZE)
-            if state in ("idle", "done"):
-                image_name = "idle.svg" if state == "idle" else "done.svg"
-                icon = self._icon_widget(image_name)
-                self.button.append(icon)
-                self._icon = icon
-                self._spinner = None
-                if state == "idle":
-                    self.timer_label.set_visible(False)
-                    self.timer_label.set_text("0.0 s")
-                    self._timer_started_at = 0.0
-                    self.state = state
-                    try:
-                        STATE_FILE.write_text(state)
-                    except OSError:
-                        logging.debug("could not write widget state", exc_info=True)
-                    self.button.set_sensitive(True)
-                    return
-            else:
-                icon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic")
-                icon.set_pixel_size(28)
-                icon.set_can_target(False)
-                icon.add_css_class(f"wf-{state}")
-                icon.set_halign(Gtk.Align.CENTER)
-                icon.set_valign(Gtk.Align.CENTER)
-                self.button.append(icon)
-                self._icon = icon
-                self._spinner = None
+            self.button.append(art)
+            if state == "idle":
+                self.timer_label.set_visible(False)
+                self.timer_label.set_text("0.0 s")
+                self._timer_started_at = 0.0
+                self.state = state
+                try:
+                    STATE_FILE.write_text(state)
+                except OSError:
+                    logging.debug("could not write widget state", exc_info=True)
+                self.button.set_sensitive(True)
+                return
 
         self.state = state
         try:
@@ -420,6 +606,12 @@ class QiroIcon(Gtk.ApplicationWindow):
             self.timer_label.set_text(f"{self._fmt_timer(final)}  ·  done")
         self._timer_started_at = 0.0
 
+    def _on_mascot_motion(self, controller, x, y) -> None:
+        self.art.aim(x, y, self.button.get_width() or SIZE, self.button.get_height() or SIZE)
+
+    def _on_mascot_leave(self, controller) -> None:
+        self.art.pointer_leave()
+
     def _on_primary_pressed(self, gesture, n_press, x, y) -> None:
         if self.state == "working":
             return
@@ -437,6 +629,7 @@ class QiroIcon(Gtk.ApplicationWindow):
             return
         if math.hypot(x - self._press_x, y - self._press_y) > DRAG_THRESHOLD:
             return
+        self.art.boop()
         self._click_action()
 
     def _stop_drag(self) -> None:

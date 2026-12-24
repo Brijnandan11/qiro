@@ -23,7 +23,7 @@ install -m 755 "$SRC/bin/qiro" "$SRC/bin/qiro-gui" "$SRC/bin/qiro-update" "$APPD
 install -m 644 "$SRC/bin/qiro-gui.py" "$SRC/bin/qiro_preview.py" "$APPDIR/usr/bin/"
 install -m 644 "$SRC/etc/config.example" "$APPDIR/usr/etc-config.example"
 mkdir -p "$APPDIR/usr/assets/widget"
-install -m 644 "$SRC"/assets/widget/*.svg "$APPDIR/usr/assets/widget/"
+install -m 644 "$SRC"/assets/widget/*.png "$APPDIR/usr/assets/widget/"
 
 # -------------------------------------------------------------------- python --
 log "bundling python"

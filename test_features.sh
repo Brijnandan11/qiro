@@ -355,7 +355,7 @@ bash -n ./test_qiro.sh; check "bash syntax: test_qiro.sh" 0 "$?" 0
 python3 -m py_compile ./bin/qiro_preview.py; check "python syntax: bin/qiro_preview.py" 0 "$?" 0
 python3 -m py_compile ./bin/qiro-gui.py; check "python syntax: bin/qiro-gui.py" 0 "$?" 0
 python3 -m py_compile ./qiro-gui-universal.py; check "python syntax: qiro-gui-universal.py" 0 "$?" 0
-for f in assets/widget/idle.svg assets/widget/listening.svg assets/widget/waiting.svg assets/widget/done.svg; do
+for f in assets/widget/brij-dir-4.png assets/widget/brij-react-0.png assets/widget/brij-react-7.png assets/widget/brij-react-8.png assets/widget/brij-react-6.png; do
   [[ -f "$f" ]]; check "asset exists: $f" 0 "$?" 0
 done
 

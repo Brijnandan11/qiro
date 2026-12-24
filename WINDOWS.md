@@ -197,7 +197,7 @@ shortcuts, and leaves `%APPDATA%\Qiro` intact on uninstall.
 
 `build.ps1` runs the test suite, PyInstaller and Inno Setup in one step.
 `packaging/windows/make_icon.py` regenerates `qiro.ico` from
-`assets/widget/idle.svg` (needs `rsvg-convert` and Pillow).
+`assets/widget/brij-dir-4.png` (needs Pillow).
 
 ## Architecture
 
@@ -253,9 +253,9 @@ request format and response parsing on both systems.
 - **Hotkeys.** `RegisterHotKey` cannot override a combination already grabbed
   by another app; registration errors are logged, printed at daemon start, and
   the other hotkey / click still works. Hotkeys are toggle, not hold-to-talk.
-- **Widget rendering.** The icon is drawn on a Tk canvas rather than
-  rasterising `assets/widget/*.svg`, so it matches the red/mic identity, not
-  every SVG detail. `-transparentcolor` needs a normal Windows composition
+- **Widget rendering.** The icon is drawn on a Tk canvas rather than using
+  the PNG mascot frames that Linux uses, so it keeps the red/mic identity.
+  `-transparentcolor` needs a normal Windows composition
   session. The process is system-DPI-aware, not per-monitor-v2; moving between
   monitors with different scaling can leave it slightly blurry until restart.
   Widget state is clamped to the virtual desktop; after a monitor is removed
