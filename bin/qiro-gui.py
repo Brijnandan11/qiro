@@ -173,7 +173,7 @@ class MascotView(Gtk.DrawingArea):
                 setattr(self, attr, getattr(self, target))
         moved = any(abs(a - b) > 0.0008 for a, b in zip(
             before, (self._gaze_x, self._gaze_y, self._head_x, self._head_y)))
-        if moved or self._squash_started or (now - self._last_draw) >= 0.09:
+        if moved or self._squash_started or (now - self._last_draw) >= 0.135:
             self._last_draw = now
             self.queue_draw()
         return True
@@ -291,13 +291,18 @@ class MascotView(Gtk.DrawingArea):
         cr.scale(scale, scale)
         gx, gy = self._gaze_x, self._gaze_y
         hx, hy = self._head_x, self._head_y
-        bob = math.sin(self._phase * 1.9) * 1.5
+        bob = math.sin(self._phase * 1.9) * 1.2
         sway = math.sin(self._phase * 0.85) * 0.016
+        # Leave a little room around the art so the whole head can swing far
+        # toward the cursor without clipping at the widget edge.
+        cr.translate(128.0, 128.0)
+        cr.scale(0.95, 0.95)
+        cr.translate(-128.0, -128.0)
         cr.save()
-        cr.translate(128.0, 238.0)
-        cr.rotate(hx * 0.090 + sway)
-        cr.translate(-128.0, -238.0)
-        cr.translate(hx * 10.0, hy * 5.0 + bob)
+        cr.translate(128.0, 136.0)
+        cr.rotate(hx * 0.16 + sway)
+        cr.translate(-128.0, -136.0)
+        cr.translate(hx * 18.0, hy * 10.0 + bob - abs(hx) * 5.0)
         Gdk.cairo_set_source_pixbuf(cr, base, 0, 0)
         cr.rectangle(0, 0, int(self.FRAME), int(self.FRAME))
         cr.fill()
