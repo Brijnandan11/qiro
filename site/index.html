@@ -7,7 +7,7 @@
 <meta name="description" content="qiro turns your voice into clean English text in whatever window has focus. Push-to-talk for Linux and Wayland, powered by Groq. Nothing runs locally but a recorder and curl.">
 <meta name="theme-color" content="#070606">
 <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/site.css?v=2">
 </head>
 <body>
 
@@ -15,7 +15,6 @@
   <button class="menu" type="button" popovertarget="navlinks" aria-label="Menu"><span></span><span></span><span></span></button>
   <a class="brand" href="#top"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="7" fill="none" stroke="currentColor" stroke-opacity=".3"/><path d="M12 6.6v10.8M8.6 9.2v5.6M15.4 9.2v5.6M5.2 11v2M18.8 11v2" stroke="url(#qg)" stroke-width="1.7" stroke-linecap="round"/><defs><linearGradient id="qg" x1="3" y1="6" x2="21" y2="18" gradientUnits="userSpaceOnUse"><stop stop-color="#7fe3f5"/><stop offset=".5" stop-color="#b49cff"/><stop offset="1" stop-color="#ff9fd8"/></linearGradient></defs></svg>qiro<span class="cur" aria-hidden="true"></span></a>
   <div class="links" id="navlinks" popover>
-    <a class="l" href="#mascot">Mascot</a>
     <a class="l" href="#how">How it works</a>
     <a class="l" href="#history">History</a>
     <a class="l" href="#widget">Widget</a>
@@ -28,7 +27,7 @@
 <header class="hero" id="top">
   <canvas id="hero-canvas" aria-hidden="true"></canvas>
   <div class="intro">
-    <div class="kicker">qiro <span class="holo">1.0</span> · Wayland native · <a href="#widget">now with Brij →</a></div>
+    <div class="kicker">qiro <span class="holo">1.0</span> · Wayland native · <a href="#widget">now with a floating mic →</a></div>
     <h1 class="decode">Speak.<br><em>It's already typed.</em></h1>
     <p>Push-to-talk dictation for Linux. Say it in your language and qiro returns clean English, typed into the window you are already in. Nothing runs locally but a recorder and <code>curl</code>.</p>
     <div class="cta">
@@ -39,66 +38,6 @@
   </div>
   <button id="motion" type="button" aria-pressed="false"><i>❚❚</i><span>Pause motion</span></button>
 </header>
-
-<section id="mascot" class="sec"><div class="wrap"><div class="in">
-  <div class="sh"><span class="no holo">00</span>Mascot</div>
-  <div>
-    <h2 class="decode">Meet your <em>boopable</em> guide.</h2>
-    <p class="lead">Brij follows your cursor, reacts to every click, and gets a little dramatic when dragged. Go on — try him.</p>
-    <div class="mstage" id="mstage" data-mode="idle">
-      <div class="mstage-bg" aria-hidden="true"><span class="mspot" id="mspot"></span><span class="mring r1"></span><span class="mring r2"></span></div>
-      <canvas class="mfx" id="mfx" aria-hidden="true"></canvas>
-      <div class="mhud">
-        <div class="mbadge"><i></i><span id="mstatus">online · watching your cursor</span></div>
-        <div class="mcombo" id="mcombo" aria-label="Boop streak"><b id="mboops">0</b><span>boops</span><i class="mbar"><u id="mcombo-fill"></u></i></div>
-      </div>
-      <div class="mbubble" id="mbubble" role="status" aria-live="polite">Hi. Point anywhere. I'll look.</div>
-      <div class="mstage-inner" id="mstage-inner">
-        <span class="mstar" id="mstar" aria-hidden="true">★</span>
-        <span class="mshadow" id="mshadow" aria-hidden="true"></span>
-        <button type="button" class="mascot" id="mascot-btn" aria-label="Boop Brij the mascot">
-          <span class="mtilt" id="mtilt">
-            <span class="msquash" id="msquash">
-              <span class="msheet mdir" id="mdir"></span>
-              <span class="msheet mreact" id="mreact"></span>
-            </span>
-          </span>
-        </button>
-      </div>
-      <div class="mhints" aria-hidden="true">
-        <span><kbd>move</kbd> head follows</span>
-        <span><kbd>click</kbd> boop</span>
-        <span><kbd>drag</kbd> throw him</span>
-        <span><kbd>space</kbd> boop</span>
-      </div>
-    </div>
-    <div class="mfeed" id="mfeed" data-mode="idle" aria-hidden="true">
-      <span class="mfeed-dot" aria-hidden="true"></span>
-      <span class="mfeed-k" id="mfeed-k">READY</span>
-      <span class="mfeed-v" id="mfeed-v">Super + Alt + W</span>
-      <span class="mfeed-wave" id="mfeed-wave" aria-hidden="true"></span>
-    </div>
-    <div class="mmodes" role="group" aria-label="Dictation modes">
-      <span class="mlabel">Try a mode</span>
-      <button class="mmode" type="button" data-mode="listening" aria-pressed="false">Listening</button>
-      <button class="mmode" type="button" data-mode="thinking" aria-pressed="false">Transcribing</button>
-      <button class="mmode" type="button" data-mode="output" aria-pressed="false">Output</button>
-      <button class="mmode" type="button" data-mode="cancelled" aria-pressed="false">Cancel</button>
-    </div>
-    <div class="mtools" role="group" aria-label="Mascot reactions">
-      <button class="mtool mtool-run" type="button" data-act="take">Run a take</button>
-      <button class="mtool" type="button" data-act="boop">Boop</button>
-      <button class="mtool" type="button" data-act="heart">Send hearts</button>
-      <button class="mtool" type="button" data-act="sparkle">Sparkle</button>
-      <button class="mtool" type="button" data-act="dizzy">Spin</button>
-      <button class="mtool" type="button" data-act="random">Surprise me</button>
-      <button class="mtool msound" type="button" id="msound" aria-pressed="true">Sound on</button>
-    </div>
-    <p class="fine">Nine expressions, nine head directions, two sprite sheets. Boop him eight times fast to unlock <span class="holo">superstar mode</span>.<br>
-      Listening, transcribing, output and cancel each get their own face, colour, glow, sound and status. He also reacts when you switch tabs, copy a command or open a tip.<br>
-      Keyboard: focus Brij and press Space or Enter. With reduced motion on, reactions stay and particles rest.</p>
-  </div>
-</div></div></section>
 
 <section id="benchmark" class="sec"><div class="wrap"><div class="in">
   <div class="sh"><span class="no holo">01</span>Footprint</div>
@@ -199,25 +138,25 @@
 <section id="widget" class="sec"><div class="wrap"><div class="in">
   <div class="sh"><span class="no holo">06</span>Widget</div>
   <div>
-    <h2 class="decode">Brij above every window.<br><em>Not a window of its own.</em></h2>
-    <p class="lead">Super+Alt+W floats Brij over your work. Left-click to speak, left-click again to stop; the text lands where the cursor is. He listens with one face and types the output with another. Right-click or Super+Alt+X throws the take away.</p>
+    <h2 class="decode">A mic above every window.<br><em>Not a window of its own.</em></h2>
+    <p class="lead">Super+Alt+W floats the mic over your work. Left-click to speak, left-click again to stop; the text lands where the cursor is. It never takes focus and never opens a panel. Right-click or Super+Alt+X throws the take away.</p>
     <figure class="shot shot-widget">
       <div class="desk" id="wd">
         <div class="win">
           <div class="win-bar"><i></i><i></i><i></i><span>notes.md</span></div>
           <div class="win-body">
             <p class="win-h">Tuesday</p>
-            <p class="win-p" id="wd-text"><span class="ghost">Click Brij and speak.</span></p>
+            <p class="win-p" id="wd-text"><span class="ghost">Click the mic and speak.</span></p>
           </div>
         </div>
-        <div class="wf" id="wf" data-state="idle" role="button" tabindex="0" aria-label="Brij dictation widget. Click to start listening.">
+        <div class="wf" id="wf" data-state="idle" role="button" tabindex="0" aria-label="Dictation widget. Click to start listening.">
           <div class="wf-face" aria-hidden="true">
             <span class="wf-sheet wf-dir" id="wf-dir"></span>
             <span class="wf-sheet wf-react" id="wf-react"></span>
           </div>
           <div class="wf-body">
             <span class="wf-state" id="wf-state">idle</span>
-            <span class="wf-sub" id="wf-sub">Click Brij to listen</span>
+            <span class="wf-sub" id="wf-sub">Super + Alt + W</span>
           </div>
           <div class="wf-wave" id="wf-wave" aria-hidden="true"></div>
           <span class="wf-tip">right-click cancels</span>
@@ -262,8 +201,8 @@
     <p class="fine">Needs PipeWire, <code>curl</code>, <code>jq</code> and <code>wtype</code> or <code>ydotool</code>. The widget adds Python GTK4 and <code>gtk4-layer-shell</code>.<br>
       The installer clones the repo, links the binaries and asks for your Groq key once. <a href="https://github.com/Brijnandan11/qiro">README and source</a>.</p>
     <dl class="cmds">
-      <dt>Super+Alt+W</dt><dd>float Brij; press again to start or stop</dd>
-      <dt>Super+Alt+X</dt><dd>cancel the take and hide Brij</dd>
+      <dt>Super+Alt+W</dt><dd>float the mic; press again to start or stop</dd>
+      <dt>Super+Alt+X</dt><dd>cancel the take and hide the mic</dd>
       <dt>qiro</dt><dd>toggle recording without the widget</dd>
       <dt>qiro setup</dt><dd>save your Groq key</dd>
       <dt>qiro status</dt><dd>recording or idle</dd>
@@ -289,7 +228,6 @@
   </div>
 </footer>
 
-<script src="assets/site.js"></script>
-<script src="assets/mascot.js"></script>
+<script src="assets/site.js?v=2"></script>
 </body>
 </html>

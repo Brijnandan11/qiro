@@ -16,11 +16,10 @@ Then visit <http://127.0.0.1:8000>.
 
 - `index.html` — copy and section structure
 - `assets/site.css` — design tokens, nav, hero, sections, widget mock
-- `assets/site.js` — code-field hero, chart, transcript collapse, pipeline, log, install tabs, widget demo
-- `assets/mascot.js` — Brij the mascot: cursor head tilt, boop reactions, drag-and-throw, particles, superstar mode, and listening/transcribing/output/cancel modes
+- `assets/site.js` — code-field hero, chart, transcript collapse, pipeline, log, install tabs, widget demo; the widget mascot tracks the cursor, blinks, squashes on click, and shows listening, transcribing, output and cancel faces
 - `assets/fonts/` — self-hosted JetBrains Mono
 - `assets/mark.svg` — favicon / mark
-- `assets/mascots/brij-{directions,reactions}.webp` — the two 3x3 mascot atlases built from the sticker cutout in `characters/brij/source.png`; also used by the nav tip helper and the floating widget demo
+- `assets/mascots/brij-{directions,reactions}.webp` — the two 3x3 chibi mascot atlases drawn from the sticker cutout in `characters/brij/source.png` and built with the page-mascot pipeline; used only by the floating widget demo
 
 ## Deploy
 

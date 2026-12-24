@@ -468,17 +468,22 @@
   }));
   if (!reduce && pres.length) { pres[0]._nodes.forEach(([n]) => n.data = ""); once($("#install"), () => typeIn(pres[0]), 0.3); }
 
-  // 06: Brij as the floating widget, staged above a fake editor
+  // 06: the widget, staged above a fake editor
   at("#wf", wf => {
     const state = $("#wf-state"), sub = $("#wf-sub"), text = $("#wd-text"), wave = $("#wf-wave");
-    const dirEl = $("#wf-dir"), reactEl = $("#wf-react");
+    const dirEl = $("#wf-dir"), reactEl = $("#wf-react"), faceEl = wf.querySelector(".wf-face");
     const SENTENCE = "Users can get an idea and tell them how to improve it.";
-    const FACES = {
-      idle: [true, null], recording: [false, "blink"], working: [false, "surprised"],
-      done: [false, "delighted"], cancelled: [false, "dizzy"]
-    };
-    const MODE = { idle: "idle", recording: "listening", working: "thinking", done: "output", cancelled: "cancelled" };
-    const CELL = { blink: 0, heart: 1, sparkle: 2, surprised: 3, starstruck: 4, bashful: 5, sleepy: 6, dizzy: 7, delighted: 8 };
+    const STATE_REACT = { recording: 0, working: 7, done: 8, cancelled: 6 };
+    const REACT = { blink: 0, heart: 1, sparkle: 2, surprised: 7, starstruck: 4, bashful: 5, dizzy: 6, delighted: 8 };
+    const SQUASH = [
+      { transform: "scale(1, 1)", easing: "ease-in" },
+      { transform: "scale(1.10, 0.86)", offset: 0.18, easing: "ease-out" },
+      { transform: "scale(0.95, 1.08)", offset: 0.45, easing: "ease-in-out" },
+      { transform: "scale(1.03, 0.97)", offset: 0.72, easing: "ease-in-out" },
+      { transform: "scale(1, 1)" }
+    ];
+    const DIR_CELLS = [5, 8, 7, 6, 3, 0, 1, 2];
+    const SECTOR = (Math.PI * 2) / DIR_CELLS.length, HYSTERESIS = 0.12, DEAD_ZONE = 64;
     for (let i = 0; i < 22; i++) {
       const b = document.createElement("i");
       b.style.animationDelay = (i * 0.07).toFixed(2) + "s";
@@ -486,27 +491,58 @@
       wave.append(b);
     }
     let gen = 0, visible = false, typing = null, typeTimer = null;
+    let override = null, overrideTimer = null, blinkTimer = null, sector = -1, pointer = null;
+    let boopCount = 0, boopAt = 0;
     const timers = new Set();
     const later = (fn, ms) => { const g = gen, id = setTimeout(() => { timers.delete(id); if (g === gen && visible) fn(); }, ms); timers.add(id); return id; };
     function clearTimers() { timers.forEach(clearTimeout); timers.clear(); }
     function clearTyping() { if (typeTimer) { clearInterval(typeTimer); typeTimer = null; } if (typing) { typing.classList.remove("typed"); typing = null; } }
-    function setFace(s) {
-      const [dir, react] = FACES[s] || FACES.idle;
-      dirEl.style.opacity = dir ? "1" : "0";
-      if (react) {
-        const i = CELL[react];
-        reactEl.style.backgroundPosition = `${(i % 3) * 50}% ${Math.floor(i / 3) * 50}%`;
+    function pos(i) { return `${(i % 3) * 50}% ${Math.floor(i / 3) * 50}%`; }
+    function paint() {
+      const s = wf.dataset.state;
+      const cell = override !== null ? override : (STATE_REACT[s] ?? null);
+      if (cell === null) {
+        dirEl.style.opacity = "1"; reactEl.style.opacity = "0";
+        aim();
+      } else {
+        reactEl.style.backgroundPosition = pos(cell);
+        reactEl.style.opacity = "1"; dirEl.style.opacity = "0";
       }
-      reactEl.style.opacity = dir ? "0" : "1";
     }
-    function announce(s, manual) {
-      window.dispatchEvent(new CustomEvent("brij:mode", { detail: { mode: MODE[s] || "idle", state: s, source: "widget", manual: !!manual } }));
+    function clearOverride() { if (overrideTimer) { clearTimeout(overrideTimer); overrideTimer = null; } override = null; }
+    function flash(cell, ms, then) {
+      clearOverride();
+      override = cell; paint();
+      overrideTimer = setTimeout(() => {
+        overrideTimer = null;
+        if (then) then(); else { override = null; paint(); }
+      }, ms);
+    }
+    function aim() {
+      if (!pointer || wf.dataset.state !== "idle" || override !== null) return;
+      const box = faceEl.getBoundingClientRect();
+      const dx = pointer.x - (box.left + box.width / 2);
+      const dy = pointer.y - (box.top + box.height / 2);
+      if (Math.hypot(dx, dy) < DEAD_ZONE) {
+        if (sector !== -1) { sector = -1; dirEl.style.backgroundPosition = pos(4); }
+        return;
+      }
+      const angle = Math.atan2(dy, dx);
+      if (sector !== -1 && Math.abs(Math.atan2(Math.sin(angle - sector * SECTOR), Math.cos(angle - sector * SECTOR))) < SECTOR / 2 + HYSTERESIS) return;
+      sector = (Math.round(angle / SECTOR) + DIR_CELLS.length) % DIR_CELLS.length;
+      dirEl.style.backgroundPosition = pos(DIR_CELLS[sector]);
+    }
+    function squash() {
+      if (reduce || !faceEl.animate) return;
+      faceEl.animate(SQUASH, { duration: 420, easing: "linear" });
     }
     function set(s, a, b) {
-      wf.dataset.state = s; state.textContent = a; sub.textContent = b; setFace(s);
-      wf.setAttribute("aria-label", s === "recording" ? "Brij is listening. Click to stop and type." :
-        s === "working" ? "Brij is transcribing." : s === "done" ? "Brij typed the text. Click to start again." :
-        s === "cancelled" ? "Take cancelled. Click to start again." : "Brij dictation widget. Click to start listening.");
+      clearOverride();
+      wf.dataset.state = s; state.textContent = a; sub.textContent = b;
+      wf.setAttribute("aria-label", s === "recording" ? "Listening. Click to stop and type." :
+        s === "working" ? "Transcribing." : s === "done" ? "Text typed. Click to start again." :
+        s === "cancelled" ? "Take cancelled. Click to start again." : "Dictation widget. Click to start listening.");
+      paint();
     }
     function ghost(line) { text.innerHTML = ""; const sp = document.createElement("span"); sp.className = "ghost"; sp.textContent = line; text.append(sp); }
     function typeSentence() {
@@ -519,112 +555,110 @@
         if (i >= SENTENCE.length) { clearInterval(typeTimer); typeTimer = null; typing = null; span.classList.remove("typed"); }
       }, 34);
     }
+    function boop() {
+      squash();
+      const now = Date.now();
+      boopCount = now - boopAt < 1600 ? boopCount + 1 : 1; boopAt = now;
+      if (boopCount >= 4) {
+        boopCount = 0;
+        flash(REACT.dizzy, 1100);
+      } else {
+        const payoff = [REACT.heart, REACT.sparkle, REACT.delighted][(boopCount - 1) % 3];
+        flash(REACT.blink, 120, () => flash(payoff, 460));
+      }
+    }
+    function blinkLoop() {
+      clearTimeout(blinkTimer);
+      if (!visible || reduce) return;
+      blinkTimer = setTimeout(() => {
+        if (wf.dataset.state === "idle" && override === null) {
+          override = REACT.blink; paint();
+          overrideTimer = setTimeout(() => {
+            overrideTimer = null;
+            if (override === REACT.blink) { override = null; paint(); }
+          }, 160);
+        }
+        blinkLoop();
+      }, 2600 + Math.random() * 2400);
+    }
     function cycle() {
       clearTimers(); gen++; clearTyping();
-      ghost("Click Brij and speak.");
-      set("idle", "idle", "Super + Alt + W"); announce("idle", false);
-      later(() => { set("recording", "listening…", "click Brij to stop"); announce("recording", false); }, 1300);
-      later(() => { set("working", "transcribing…", "Groq · whisper-large-v3"); announce("working", false); }, 4300);
-      later(() => { set("done", "typed", "cleanup: light"); typeSentence(); announce("done", false); }, 6800);
-      later(cycle, 12800);
+      ghost("Click the mic and speak.");
+      set("idle", "idle", "Super + Alt + W");
+      later(() => set("recording", "listening…", "click to stop"), 1800);
+      later(() => set("working", "transcribing…", "Groq · whisper-large-v3"), 4800);
+      later(() => { set("done", "typed", "cleanup: light"); typeSentence(); }, 7300);
+      later(cycle, 13300);
     }
-    function startListening(manual) {
+    function startListening() {
       clearTimers(); gen++; clearTyping();
-      text.innerHTML = "<span class=\"ghost\">Listening… speak normally.</span>";
-      set("recording", "listening…", "click Brij to stop"); announce("recording", manual);
+      ghost("Listening… speak normally.");
+      set("recording", "listening…", "click to stop");
     }
-    function stopListening(manual) {
+    function stopListening() {
       clearTimers(); gen++; clearTyping();
-      set("working", "transcribing…", "Groq · whisper-large-v3"); announce("working", manual);
-      later(() => { set("done", "typed", "cleanup: light"); typeSentence(); announce("done", manual); }, 1500);
+      set("working", "transcribing…", "Groq · whisper-large-v3");
+      later(() => { set("done", "typed", "cleanup: light"); typeSentence(); }, 1500);
     }
-    function cancelTake(manual) {
+    function cancelTake() {
       clearTimers(); gen++; clearTyping();
+      squash();
       ghost("Take thrown away. Nothing was saved.");
-      set("cancelled", "cancelled", "right-click threw it away"); announce("cancelled", manual);
-      later(() => { ghost("Click Brij and speak."); set("idle", "idle", "Super + Alt + W"); announce("idle", manual); }, 1700);
+      set("cancelled", "cancelled", "right-click threw it away");
+      later(() => { ghost("Click the mic and speak."); set("idle", "idle", "Super + Alt + W"); }, 1700);
     }
     wf.addEventListener("click", () => {
       const s = wf.dataset.state;
-      if (s === "recording") stopListening(true);
-      else if (s === "working") return;
-      else startListening(true);
+      if (s === "recording") { squash(); stopListening(); }
+      else if (s === "working") boop();
+      else { squash(); startListening(); }
     });
-    wf.addEventListener("contextmenu", e => { e.preventDefault(); cancelTake(true); });
+    wf.addEventListener("contextmenu", e => { e.preventDefault(); cancelTake(); });
     wf.addEventListener("keydown", e => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); wf.click(); }
-      else if (e.key === "Escape") { e.preventDefault(); cancelTake(true); }
+      else if (e.key === "Escape") { e.preventDefault(); cancelTake(); }
     });
+    addEventListener("pointermove", e => { pointer = { x: e.clientX, y: e.clientY }; aim(); }, { passive: true });
+    addEventListener("scroll", aim, { passive: true });
     new IntersectionObserver(([e]) => {
       visible = e.isIntersecting;
-      if (visible && !reduce) cycle(); else if (!visible) { clearTimers(); gen++; clearTyping(); }
+      if (visible && !reduce) { cycle(); blinkLoop(); }
+      else if (!visible) { clearTimers(); gen++; clearTyping(); clearTimeout(blinkTimer); clearOverride(); }
     }, { threshold: 0.3 }).observe(wf);
-    if (reduce) { ghost(SENTENCE); set("done", "typed", "cleanup: light"); setFace("idle"); }
+    if (reduce) { set("done", "typed", "cleanup: light"); text.textContent = SENTENCE; }
   });
 
-  // the helper in the nav: Brij with a bubble with the one thing people forget
+  // the helper in the nav: a bubble with the one thing people forget
   const TIPS = [
-    "Press Super+Alt+W. Click Brij. Speak. Click again.",
+    "Press Super+Alt+W. Click the mic. Speak. Click again.",
     "Super+Alt+X throws the take away. Nothing is uploaded.",
-    "Right-click Brij cancels. One hand, no keyboard.",
-    "Brij stays on screen between takes. He doesn't steal focus.",
+    "Right-click the icon cancels. One hand, no keyboard.",
+    "The mic stays on screen between takes. It doesn't steal focus.",
     "qiro keeps the words, not the audio. The WAV is deleted.",
-    "Speak any language. MODE=translate returns English.",
-    "Fillers and repeats? qiro cleans them before typing."
+    "Speak any language. MODE=translate returns English."
   ];
   at(".nav", nav => {
     const b = document.createElement("button");
-    b.className = "help"; b.type = "button"; b.setAttribute("aria-label", "Ask Brij for a qiro tip");
-    b.innerHTML = '<span class="help-face" aria-hidden="true"><span class="hf hf-dir"></span><span class="hf hf-react"></span></span>';
+    b.className = "help"; b.type = "button"; b.setAttribute("aria-label", "qiro help");
+    b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7"/></svg>';
     nav.append(b);
-    let cameo, say, face, fd, fr, n = 0, timer, startTimer, typeTimer, reactTimer;
-    const CELL = { blink: 0, heart: 1, sparkle: 2, surprised: 3, starstruck: 4, bashful: 5, sleepy: 6, dizzy: 7, delighted: 8 };
-    function setFace(name) {
-      if (!face) return;
-      if (!name) { fr.style.opacity = "0"; fd.style.opacity = "1"; face.classList.remove("talking"); return; }
-      const i = CELL[name] ?? 0;
-      fr.style.backgroundPosition = `${(i % 3) * 50}% ${Math.floor(i / 3) * 50}%`;
-      fr.style.opacity = "1"; fd.style.opacity = "0"; face.classList.toggle("talking", name === "delighted");
-    }
-    function hide() {
-      if (!cameo) return;
-      cameo.classList.remove("show");
-      clearTimeout(timer); clearTimeout(startTimer); clearInterval(typeTimer); typeTimer = 0; clearTimeout(reactTimer);
-    }
-    function create() {
-      cameo = document.createElement("div"); cameo.className = "cameo";
-      cameo.innerHTML = '<p class="say" role="status" aria-live="polite"></p><button class="face" type="button" aria-label="Next qiro tip"><span class="cs cs-dir"></span><span class="cs cs-react"></span></button>';
-      document.body.append(cameo);
-      say = cameo.querySelector(".say"); face = cameo.querySelector(".face");
-      fd = cameo.querySelector(".cs-dir"); fr = cameo.querySelector(".cs-react");
-      say.addEventListener("click", hide);
-      face.addEventListener("click", e => { e.stopPropagation(); showTip(); });
-      addEventListener("keydown", e => e.key === "Escape" && hide());
-      cameo.getBoundingClientRect();
-    }
-    function showTip() {
-      if (!cameo) create();
-      const line = TIPS[n++ % TIPS.length];
-      clearTimeout(timer); clearTimeout(startTimer); clearInterval(typeTimer); typeTimer = 0; clearTimeout(reactTimer);
-      say.textContent = "";
-      cameo.classList.add("show");
-      setFace("blink");
-      if (reduce) { say.textContent = line; setFace("heart"); reactTimer = setTimeout(() => setFace(null), 900); }
-      else {
-        startTimer = setTimeout(() => {
-          setFace("delighted");
-          let i = 0;
-          typeTimer = setInterval(() => {
-            say.textContent = line.slice(0, ++i);
-            if (i >= line.length) {
-              clearInterval(typeTimer); typeTimer = 0;
-              setFace("heart"); reactTimer = setTimeout(() => setFace(null), 900);
-            }
-          }, 26);
-        }, 260);
+    let cameo, say, n = 0, timer, bubble;
+    const hide = () => cameo && cameo.classList.remove("show");
+    b.addEventListener("click", () => {
+      if (!cameo) {
+        cameo = document.createElement("div"); cameo.className = "cameo";
+        cameo.innerHTML = '<p class="say" role="status" aria-live="polite"></p><svg class="face" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="8.2" y="1.6" width="7.6" height="14" rx="3.8"/><path d="M4.4 11.5a7.6 7.6 0 0 0 15.2 0M12 19.1v3.3M8.2 22.4h7.6"/></svg>';
+        document.body.append(cameo); say = cameo.firstChild;
+        cameo.addEventListener("click", hide); addEventListener("keydown", e => e.key === "Escape" && hide());
+        cameo.getBoundingClientRect();
       }
-      timer = setTimeout(hide, 3900 + line.length * 55);
-    }
-    b.addEventListener("click", showTip);
+      const line = TIPS[n++ % TIPS.length]; say.textContent = ""; bubble = line;
+      if (reduce) say.textContent = line;
+      else {
+        let i = 0;
+        (function step() { if (say.textContent !== line.slice(0, i)) return; say.textContent = line.slice(0, ++i); if (i < line.length) setTimeout(step, 26); })();
+      }
+      cameo.classList.add("show"); clearTimeout(timer); timer = setTimeout(hide, 3000 + line.length * 45);
+    });
   });
 })();
