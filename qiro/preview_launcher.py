@@ -8,12 +8,13 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 from qiro import config as qiro_config
 
-FINAL_FLUSH_WAIT_SECONDS = 9.0
+FINAL_FLUSH_WAIT_SECONDS = 0.0
 POLL_SECONDS = 0.005
 
 
@@ -51,9 +52,13 @@ class PreviewSession:
         self._popen = popen
         self._process = None
         self.session_id = ""
+        self.last_stop_was_provisional = False
 
     def final_text_path(self, session_id: str) -> Path:
         return self.state_dir / f"preview-final-{session_id}.txt"
+
+    def latest_text_path(self, session_id: str) -> Path:
+        return self.state_dir / f"preview-latest-{session_id}.txt"
 
     def start(self, audio_path: Path, session_id: str) -> bool:
         env = dict(self.env)
@@ -74,6 +79,7 @@ class PreviewSession:
             self._process = None
             return False
         self.session_id = session_id
+        self.last_stop_was_provisional = False
         return True
 
     def _terminate(self):
@@ -86,13 +92,15 @@ class PreviewSession:
             pass
 
     def stop(self, session_id: str, wait_seconds: float = FINAL_FLUSH_WAIT_SECONDS) -> str:
-        """Let the worker flush the last audio and return its final text if ready."""
+        """Return final text quickly, using the latest live transcript if needed."""
         process = self._process
         final = self.final_text_path(session_id)
+        latest = self.latest_text_path(session_id)
         if process is None:
             return ""
         self._terminate()
-        deadline = time.monotonic() + wait_seconds
+        # Default to immediate checkpoint use; callers can still request a brief final flush.
+        deadline = time.monotonic() + max(0.0, wait_seconds)
         while time.monotonic() < deadline:
             try:
                 if final.is_file() and final.stat().st_size > 0:
@@ -107,17 +115,30 @@ class PreviewSession:
                 process.kill()
             except OSError:
                 pass
-            try:
-                process.wait(timeout=1.0)
-            except Exception:
-                pass
+            threading.Thread(target=self._reap, args=(process,), daemon=True).start()
         self._process = None
         try:
             text = final.read_text(encoding="utf-8").strip()
             final.unlink(missing_ok=True)
+            if text:
+                latest.unlink(missing_ok=True)
+                return text
+        except OSError:
+            pass
+        try:
+            text = latest.read_text(encoding="utf-8").strip()
+            latest.unlink(missing_ok=True)
+            self.last_stop_was_provisional = bool(text)
             return text
         except OSError:
             return ""
+
+    @staticmethod
+    def _reap(process) -> None:
+        try:
+            process.wait(timeout=1.0)
+        except Exception:
+            pass
 
     def kill(self):
         """Stop immediately (cancel path); remove the partial final file."""
@@ -134,10 +155,14 @@ class PreviewSession:
                     pass
             self._process = None
         if self.session_id:
-            try:
-                self.final_text_path(self.session_id).unlink(missing_ok=True)
-            except OSError:
-                pass
+            for path in (
+                self.final_text_path(self.session_id),
+                self.latest_text_path(self.session_id),
+            ):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def __del__(self):  # pragma: no cover - best-effort cleanup
         try:

@@ -311,24 +311,26 @@ stop_preview_worker() {
 # transcript file, then reap it if it does not exit.
 finalize_preview_worker() {
   local pid i final="$STATE/preview-final-${QIRO_SESSION_ID:-none}.txt"
+  local latest="$STATE/preview-latest-${QIRO_SESSION_ID:-none}.txt"
   if pid="$(preview_worker_pid)"; then
     kill -TERM "$pid" 2>/dev/null || true
-    # The worker writes the transcript file before it closes its WebSocket, so
-    # stop waiting the moment the file lands instead of paying for the close
-    # handshake (~0.25 s) on every dictation. The 8 s cap is only a backstop
-    # for a worker stuck in setup plus flush. read -t waits in-process, so the
-    # 10 ms poll does not fork a sleep on every tick of that 0.3 s flush.
-    local nap_fd nap_pid
-    exec {nap_fd}< <(sleep 9)
-    nap_pid=$!
-    for ((i = 0; i < 800; i++)); do
-      [[ -s "$final" ]] && break
-      kill -0 "$pid" 2>/dev/null || break
-      IFS= read -r -t 0.005 -u "$nap_fd" || true
-    done
-    exec {nap_fd}<&-
-    kill "$nap_pid" 2>/dev/null || true
-    kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
+    # A latest-text checkpoint is already usable. Give a final response no
+    # more than 50 ms, then stop the worker without holding insertion for it.
+    if [[ ! -s "$final" && ! -s "$latest" ]]; then
+      local nap_fd nap_pid
+      exec {nap_fd}< <(sleep 0.05)
+      nap_pid=$!
+      for ((i = 0; i < 10; i++)); do
+        [[ -s "$final" || -s "$latest" ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        IFS= read -r -t 0.005 -u "$nap_fd" || true
+      done
+      exec {nap_fd}<&-
+      kill "$nap_pid" 2>/dev/null || true
+    fi
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
   fi
   rm -f "$STATE/preview.pid" "$STATE/preview.session"
 }
@@ -557,7 +559,7 @@ start_recording() {
 
   kill_strays
   stop_preview_worker
-  rm -f "$STATE"/preview-final-*.txt "$STATE/transcribe.err"
+  rm -f "$STATE"/preview-final-*.txt "$STATE"/preview-latest-*.txt "$STATE/transcribe.err"
 
   QIRO_SESSION_ID="$(new_session_id)"
   export QIRO_SESSION_ID
@@ -1025,14 +1027,23 @@ transcribe_and_insert() {
   t_encode=0
   final_stage_metric audio_encode 0 skipped
   local preview_final="$STATE/preview-final-${QIRO_SESSION_ID:-}.txt"
+  local preview_latest="$STATE/preview-latest-${QIRO_SESSION_ID:-}.txt" provisional_preview=0
   if [[ -n "${QIRO_SESSION_ID:-}" && -s "$preview_final" ]]; then
     trace_log "pipeline" "transcribe" "calling=preview_final"
     t0=$(now_us)
     raw="$(<"$preview_final")"
-    rm -f "$preview_final"
+    rm -f "$preview_final" "$preview_latest"
     t_transcribe=$(( ($(now_us) - t0) / 1000 ))
     trace_log "transcribe" "reuse_preview_final" "elapsed_ms=$t_transcribe text_len=${#raw}"
     final_stage_metric transcription "$t_transcribe" ok
+  elif [[ -n "${QIRO_SESSION_ID:-}" && -s "$preview_latest" ]]; then
+    t0=$(now_us)
+    raw="$(<"$preview_latest")"
+    rm -f "$preview_latest"
+    provisional_preview=1
+    t_transcribe=$(( ($(now_us) - t0) / 1000 ))
+    trace_log "transcribe" "reuse_preview_latest" "elapsed_ms=$t_transcribe text_len=${#raw}"
+    final_stage_metric transcription "$t_transcribe" provisional
   else
     trace_log "pipeline" "transcribe" "calling transcribe"
     t0=$(now_us)
@@ -1070,6 +1081,7 @@ transcribe_and_insert() {
     # whatever language was spoken. CLEANUP_ALWAYS=1 forces the pass.
     needs_cleanup "$raw" || run_cleanup=0
   fi
+  (( provisional_preview )) && run_cleanup=0
 
   trace_log "pipeline" "cleanup_decision" \
     "run_cleanup=$run_cleanup" "source_lang=${source_language:-unknown}" \

@@ -126,8 +126,6 @@ def type_text(text: str, send_input=None, chunk_size: int = 64) -> bool:
             raise TextInjectionError(
                 f"SendInput sent {sent} of {len(chunk)} keyboard events"
             )
-    # Let the target application drain its message queue for long paragraphs.
-    time.sleep(0.01)
     return True
 
 

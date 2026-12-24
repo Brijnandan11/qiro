@@ -325,9 +325,11 @@ class DictationController:
 
         self._send({"event": "preview_stop", "session_id": sid})
         final_text = ""
+        provisional_preview = False
         if self._preview_active and self.preview is not None:
             try:
                 final_text = self.preview.stop(sid) or ""
+                provisional_preview = bool(getattr(self.preview, "last_stop_was_provisional", False))
             except Exception:
                 final_text = ""
             self._preview_active = False
@@ -356,7 +358,7 @@ class DictationController:
             run_cleanup = False
         elif str(self.cfg.get("CLEANUP_ALWAYS") or "0") != "1":
             run_cleanup = cleanup_mod.needs_cleanup(raw)
-        if run_cleanup:
+        if run_cleanup and not provisional_preview:
             try:
                 text = self._clean(raw, self.cfg)
             except Exception:

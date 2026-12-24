@@ -440,6 +440,25 @@ def _final_text_path(session_id: str) -> Path:
     return RUNTIME / f"preview-final-{session_id}.txt"
 
 
+def _latest_text_path(session_id: str) -> Path:
+    return RUNTIME / f"preview-latest-{session_id}.txt"
+
+
+def write_latest_text(session_id: str, text: str) -> None:
+    """Persist the newest live transcript so Stop never needs to replay audio."""
+    text = text.strip()
+    if not session_id or not text:
+        return
+    try:
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        target = _latest_text_path(session_id)
+        tmp = target.with_suffix(f".tmp.{os.getpid()}")
+        tmp.write_text(text + "\n", encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError:
+        pass
+
+
 def write_final_text(session_id: str, text: str) -> None:
     """Atomically store the transcript assembled from Gemini final events."""
     text = text.strip()
@@ -523,6 +542,7 @@ async def gemini_live_worker(audio_path: Path, session_id: str, api_key: str, cf
 
     try:
         _final_text_path(session_id).unlink(missing_ok=True)
+        _latest_text_path(session_id).unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -545,6 +565,7 @@ async def gemini_live_worker(audio_path: Path, session_id: str, api_key: str, cf
             revision_count += 1
             log_metric(session_id, "preview_revision_count", sequence=sequence, revision_count=revision_count)
         last_emitted = text
+        write_latest_text(session_id, text)
         sequence += 1
         update_count += 1
         log_metric(session_id, "preview_update_count", sequence=sequence, update_count=update_count)
