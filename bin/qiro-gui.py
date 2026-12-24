@@ -23,9 +23,9 @@ gi.require_version("Gtk4LayerShell", "1.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Gtk4LayerShell
 from qiro_preview import accept_preview_event, log_metric
 
-SIZE = 104
-EXPANDED_WIDTH = 168
-WAIT_WIDTH = 140
+SIZE = 192
+EXPANDED_WIDTH = 276
+WAIT_WIDTH = 232
 DRAG_THRESHOLD = 4
 ASSETS = Path(__file__).resolve().parent.parent / "assets" / "widget"
 QIRO = Path(__file__).resolve().parent / "qiro"
@@ -59,7 +59,7 @@ logging.basicConfig(
 class MascotView(Gtk.DrawingArea):
     """The floating widget mascot: live cursor eyes, head lean, blinks, boops."""
 
-    SIZE = 100
+    SIZE = 184
     FRAME = 256.0
     SQUASH_SECONDS = 0.42
     # Eye centres in 256x256 frame coordinates: (x, y, outer-corner side).
@@ -460,8 +460,8 @@ class QiroIcon(Gtk.ApplicationWindow):
         css = Gtk.CssProvider()
         css.load_from_string("""
         .wf-button {
-            min-width: 104px;
-            min-height: 104px;
+            min-width: 192px;
+            min-height: 192px;
             background: transparent;
             border: none;
             box-shadow: none;
@@ -477,13 +477,13 @@ class QiroIcon(Gtk.ApplicationWindow):
             padding: 0;
         }
         .wf-button:hover, .wf-button:active { background: transparent; border: none; box-shadow: none; }
-        .wf-button.wf-expanded { min-height: 104px; }
-        .wf-art { min-width: 100px; min-height: 100px; }
-        .wf-caption { color: #fff; font: 500 15px sans-serif; text-shadow: 0 1px 3px rgba(0,0,0,0.9); }
+        .wf-button.wf-expanded { min-height: 192px; }
+        .wf-art { min-width: 184px; min-height: 184px; }
+        .wf-caption { color: #fff; font: 500 20px sans-serif; text-shadow: 0 1px 3px rgba(0,0,0,0.9); }
         .wf-idle { color: #e6e6e6; }
         .wf-done { color: #34c759; }
         .wf-error { color: #ff9500; }
-        .wf-timer { color: #f4c95d; font: 700 14px monospace; text-shadow: 0 1px 4px rgba(0,0,0,0.9); margin-bottom: 4px; }
+        .wf-timer { color: #f4c95d; font: 700 18px monospace; text-shadow: 0 1px 4px rgba(0,0,0,0.9); margin-bottom: 4px; }
         """)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
