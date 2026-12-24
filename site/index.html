@@ -7,7 +7,7 @@
 <meta name="description" content="qiro turns your voice into clean English text in whatever window has focus. Push-to-talk for Linux and Wayland, powered by Groq. Nothing runs locally but a recorder and curl.">
 <meta name="theme-color" content="#070606">
 <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/site.css?v=2">
+<link rel="stylesheet" href="assets/site.css">
 </head>
 <body>
 
@@ -149,10 +149,10 @@
             <p class="win-p" id="wd-text"><span class="ghost">Click the mic and speak.</span></p>
           </div>
         </div>
-        <div class="wf" id="wf" data-state="idle" role="button" tabindex="0" aria-label="Dictation widget. Click to start listening.">
-          <div class="wf-face" aria-hidden="true">
-            <span class="wf-sheet wf-dir" id="wf-dir"></span>
-            <span class="wf-sheet wf-react" id="wf-react"></span>
+        <div class="wf" id="wf" data-state="idle">
+          <div class="wf-dot" aria-hidden="true"></div>
+          <div class="wf-mic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7"/></svg>
           </div>
           <div class="wf-body">
             <span class="wf-state" id="wf-state">idle</span>
@@ -228,6 +228,6 @@
   </div>
 </footer>
 
-<script src="assets/site.js?v=2"></script>
+<script src="assets/site.js"></script>
 </body>
 </html>

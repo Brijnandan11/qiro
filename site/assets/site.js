@@ -471,159 +471,38 @@
   // 06: the widget, staged above a fake editor
   at("#wf", wf => {
     const state = $("#wf-state"), sub = $("#wf-sub"), text = $("#wd-text"), wave = $("#wf-wave");
-    const dirEl = $("#wf-dir"), reactEl = $("#wf-react"), faceEl = wf.querySelector(".wf-face");
     const SENTENCE = "Users can get an idea and tell them how to improve it.";
-    const STATE_REACT = { recording: 0, working: 7, done: 8, cancelled: 6 };
-    const REACT = { blink: 0, heart: 1, sparkle: 2, surprised: 7, starstruck: 4, bashful: 5, dizzy: 6, delighted: 8 };
-    const SQUASH = [
-      { transform: "scale(1, 1)", easing: "ease-in" },
-      { transform: "scale(1.10, 0.86)", offset: 0.18, easing: "ease-out" },
-      { transform: "scale(0.95, 1.08)", offset: 0.45, easing: "ease-in-out" },
-      { transform: "scale(1.03, 0.97)", offset: 0.72, easing: "ease-in-out" },
-      { transform: "scale(1, 1)" }
-    ];
-    const DIR_CELLS = [5, 8, 7, 6, 3, 0, 1, 2];
-    const SECTOR = (Math.PI * 2) / DIR_CELLS.length, HYSTERESIS = 0.12, DEAD_ZONE = 64;
     for (let i = 0; i < 22; i++) {
       const b = document.createElement("i");
       b.style.animationDelay = (i * 0.07).toFixed(2) + "s";
       b.style.animationDuration = (0.75 + (i % 5) * 0.09).toFixed(2) + "s";
       wave.append(b);
     }
-    let gen = 0, visible = false, typing = null, typeTimer = null;
-    let override = null, overrideTimer = null, blinkTimer = null, sector = -1, pointer = null;
-    let boopCount = 0, boopAt = 0;
-    const timers = new Set();
-    const later = (fn, ms) => { const g = gen, id = setTimeout(() => { timers.delete(id); if (g === gen && visible) fn(); }, ms); timers.add(id); return id; };
-    function clearTimers() { timers.forEach(clearTimeout); timers.clear(); }
-    function clearTyping() { if (typeTimer) { clearInterval(typeTimer); typeTimer = null; } if (typing) { typing.classList.remove("typed"); typing = null; } }
-    function pos(i) { return `${(i % 3) * 50}% ${Math.floor(i / 3) * 50}%`; }
-    function paint() {
-      const s = wf.dataset.state;
-      const cell = override !== null ? override : (STATE_REACT[s] ?? null);
-      if (cell === null) {
-        dirEl.style.opacity = "1"; reactEl.style.opacity = "0";
-        aim();
-      } else {
-        reactEl.style.backgroundPosition = pos(cell);
-        reactEl.style.opacity = "1"; dirEl.style.opacity = "0";
-      }
-    }
-    function clearOverride() { if (overrideTimer) { clearTimeout(overrideTimer); overrideTimer = null; } override = null; }
-    function flash(cell, ms, then) {
-      clearOverride();
-      override = cell; paint();
-      overrideTimer = setTimeout(() => {
-        overrideTimer = null;
-        if (then) then(); else { override = null; paint(); }
-      }, ms);
-    }
-    function aim() {
-      if (!pointer || wf.dataset.state !== "idle" || override !== null) return;
-      const box = faceEl.getBoundingClientRect();
-      const dx = pointer.x - (box.left + box.width / 2);
-      const dy = pointer.y - (box.top + box.height / 2);
-      if (Math.hypot(dx, dy) < DEAD_ZONE) {
-        if (sector !== -1) { sector = -1; dirEl.style.backgroundPosition = pos(4); }
-        return;
-      }
-      const angle = Math.atan2(dy, dx);
-      if (sector !== -1 && Math.abs(Math.atan2(Math.sin(angle - sector * SECTOR), Math.cos(angle - sector * SECTOR))) < SECTOR / 2 + HYSTERESIS) return;
-      sector = (Math.round(angle / SECTOR) + DIR_CELLS.length) % DIR_CELLS.length;
-      dirEl.style.backgroundPosition = pos(DIR_CELLS[sector]);
-    }
-    function squash() {
-      if (reduce || !faceEl.animate) return;
-      faceEl.animate(SQUASH, { duration: 420, easing: "linear" });
-    }
-    function set(s, a, b) {
-      clearOverride();
-      wf.dataset.state = s; state.textContent = a; sub.textContent = b;
-      wf.setAttribute("aria-label", s === "recording" ? "Listening. Click to stop and type." :
-        s === "working" ? "Transcribing." : s === "done" ? "Text typed. Click to start again." :
-        s === "cancelled" ? "Take cancelled. Click to start again." : "Dictation widget. Click to start listening.");
-      paint();
-    }
-    function ghost(line) { text.innerHTML = ""; const sp = document.createElement("span"); sp.className = "ghost"; sp.textContent = line; text.append(sp); }
+    let gen = 0, visible = false, typing = null;
+    const timers = [];
+    const later = (fn, ms) => { const g = gen; timers.push(setTimeout(() => { if (g === gen && visible) fn(); }, ms)); };
+    function set(s, a, b) { wf.dataset.state = s; state.textContent = a; sub.textContent = b; }
     function typeSentence() {
-      clearTyping();
-      text.innerHTML = "<span class=\"typed\"></span>";
-      const span = text.firstChild; typing = span;
-      let i = 0;
-      typeTimer = setInterval(() => {
+      if (typing) clearInterval(typing);
+      let i = 0; text.innerHTML = "<span class=\"typed\"></span>";
+      const span = text.firstChild;
+      typing = setInterval(() => {
         span.textContent = SENTENCE.slice(0, ++i);
-        if (i >= SENTENCE.length) { clearInterval(typeTimer); typeTimer = null; typing = null; span.classList.remove("typed"); }
-      }, 34);
-    }
-    function boop() {
-      squash();
-      const now = Date.now();
-      boopCount = now - boopAt < 1600 ? boopCount + 1 : 1; boopAt = now;
-      if (boopCount >= 4) {
-        boopCount = 0;
-        flash(REACT.dizzy, 1100);
-      } else {
-        const payoff = [REACT.heart, REACT.sparkle, REACT.delighted][(boopCount - 1) % 3];
-        flash(REACT.blink, 120, () => flash(payoff, 460));
-      }
-    }
-    function blinkLoop() {
-      clearTimeout(blinkTimer);
-      if (!visible || reduce) return;
-      blinkTimer = setTimeout(() => {
-        if (wf.dataset.state === "idle" && override === null) {
-          override = REACT.blink; paint();
-          overrideTimer = setTimeout(() => {
-            overrideTimer = null;
-            if (override === REACT.blink) { override = null; paint(); }
-          }, 160);
-        }
-        blinkLoop();
-      }, 2600 + Math.random() * 2400);
+        if (i >= SENTENCE.length) { clearInterval(typing); typing = null; span.classList.remove("typed"); }
+      }, 26);
     }
     function cycle() {
-      clearTimers(); gen++; clearTyping();
-      ghost("Click the mic and speak.");
+      const g = ++gen; timers.forEach(clearTimeout); timers.length = 0;
+      text.innerHTML = "<span class=\"ghost\">Click the mic and speak.</span>";
       set("idle", "idle", "Super + Alt + W");
-      later(() => set("recording", "listening…", "click to stop"), 1800);
-      later(() => set("working", "transcribing…", "Groq · whisper-large-v3"), 4800);
-      later(() => { set("done", "typed", "cleanup: light"); typeSentence(); }, 7300);
-      later(cycle, 13300);
+      later(() => set("recording", "listening…", "click to stop"), 1200);
+      later(() => set("working", "transcribing…", "Groq · whisper-large-v3"), 4200);
+      later(() => { set("done", "typed", "cleanup: light"); typeSentence(); }, 6600);
+      later(cycle, 12500);
     }
-    function startListening() {
-      clearTimers(); gen++; clearTyping();
-      ghost("Listening… speak normally.");
-      set("recording", "listening…", "click to stop");
-    }
-    function stopListening() {
-      clearTimers(); gen++; clearTyping();
-      set("working", "transcribing…", "Groq · whisper-large-v3");
-      later(() => { set("done", "typed", "cleanup: light"); typeSentence(); }, 1500);
-    }
-    function cancelTake() {
-      clearTimers(); gen++; clearTyping();
-      squash();
-      ghost("Take thrown away. Nothing was saved.");
-      set("cancelled", "cancelled", "right-click threw it away");
-      later(() => { ghost("Click the mic and speak."); set("idle", "idle", "Super + Alt + W"); }, 1700);
-    }
-    wf.addEventListener("click", () => {
-      const s = wf.dataset.state;
-      if (s === "recording") { squash(); stopListening(); }
-      else if (s === "working") boop();
-      else { squash(); startListening(); }
-    });
-    wf.addEventListener("contextmenu", e => { e.preventDefault(); cancelTake(); });
-    wf.addEventListener("keydown", e => {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); wf.click(); }
-      else if (e.key === "Escape") { e.preventDefault(); cancelTake(); }
-    });
-    addEventListener("pointermove", e => { pointer = { x: e.clientX, y: e.clientY }; aim(); }, { passive: true });
-    addEventListener("scroll", aim, { passive: true });
     new IntersectionObserver(([e]) => {
       visible = e.isIntersecting;
-      if (visible && !reduce) { cycle(); blinkLoop(); }
-      else if (!visible) { clearTimers(); gen++; clearTyping(); clearTimeout(blinkTimer); clearOverride(); }
+      if (visible && !reduce) cycle(); else if (!visible) { gen++; timers.forEach(clearTimeout); }
     }, { threshold: 0.3 }).observe(wf);
     if (reduce) { set("done", "typed", "cleanup: light"); text.textContent = SENTENCE; }
   });
