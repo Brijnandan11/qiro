@@ -87,10 +87,13 @@ class MascotView(Gtk.DrawingArea):
         self._boop_at = 0.0
         self._gaze_x = 0.0
         self._gaze_y = 0.0
+        self._head_x = 0.0
+        self._head_y = 0.0
         self._target_x = 0.0
         self._target_y = 0.0
         self._phase = 0.0
         self._last_tick = time.monotonic()
+        self._last_draw = 0.0
         self.set_content_width(self.SIZE)
         self.set_content_height(self.SIZE)
         self.set_size_request(self.SIZE, self.SIZE)
@@ -143,6 +146,8 @@ class MascotView(Gtk.DrawingArea):
         self._target_y = 0.0
         self._gaze_x = 0.0
         self._gaze_y = 0.0
+        self._head_x = 0.0
+        self._head_y = 0.0
         self.queue_draw()
 
     def _tick_anim(self):
@@ -151,16 +156,26 @@ class MascotView(Gtk.DrawingArea):
         self._last_tick = now
         if not self.get_mapped():
             return True
-        if self._state == "idle" and self._override is None:
-            self._phase = (self._phase + dt) % 100.0
-            k = 1.0 - math.exp(-dt * 13.0)
-            self._gaze_x += (self._target_x - self._gaze_x) * k
-            self._gaze_y += (self._target_y - self._gaze_y) * k
-            if abs(self._target_x - self._gaze_x) < 0.002:
-                self._gaze_x = self._target_x
-            if abs(self._target_y - self._gaze_y) < 0.002:
-                self._gaze_y = self._target_y
-        self.queue_draw()
+        if self._state != "idle" or self._override is not None:
+            return True
+        self._phase = (self._phase + dt) % 100.0
+        # Eyes lead, the head follows a little later like a real character.
+        ke = 1.0 - math.exp(-dt * 18.0)
+        kh = 1.0 - math.exp(-dt * 6.5)
+        before = (self._gaze_x, self._gaze_y, self._head_x, self._head_y)
+        self._gaze_x += (self._target_x - self._gaze_x) * ke
+        self._gaze_y += (self._target_y - self._gaze_y) * ke
+        self._head_x += (self._target_x - self._head_x) * kh
+        self._head_y += (self._target_y - self._head_y) * kh
+        for attr, target in (("_gaze_x", "_target_x"), ("_gaze_y", "_target_y"),
+                             ("_head_x", "_target_x"), ("_head_y", "_target_y")):
+            if abs(getattr(self, attr) - getattr(self, target)) < 0.002:
+                setattr(self, attr, getattr(self, target))
+        moved = any(abs(a - b) > 0.0008 for a, b in zip(
+            before, (self._gaze_x, self._gaze_y, self._head_x, self._head_y)))
+        if moved or self._squash_started or (now - self._last_draw) >= 0.09:
+            self._last_draw = now
+            self.queue_draw()
         return True
 
     # ----------------------------------------------------------- drawing ----
@@ -275,12 +290,14 @@ class MascotView(Gtk.DrawingArea):
                      (height - self.FRAME * scale) / 2.0)
         cr.scale(scale, scale)
         gx, gy = self._gaze_x, self._gaze_y
+        hx, hy = self._head_x, self._head_y
         bob = math.sin(self._phase * 1.9) * 1.5
+        sway = math.sin(self._phase * 0.85) * 0.016
         cr.save()
         cr.translate(128.0, 238.0)
-        cr.rotate(gx * 0.048)
+        cr.rotate(hx * 0.090 + sway)
         cr.translate(-128.0, -238.0)
-        cr.translate(gx * 6.5, gy * 3.0 + bob)
+        cr.translate(hx * 10.0, hy * 5.0 + bob)
         Gdk.cairo_set_source_pixbuf(cr, base, 0, 0)
         cr.rectangle(0, 0, int(self.FRAME), int(self.FRAME))
         cr.fill()
